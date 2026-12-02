@@ -22,6 +22,7 @@ class Dispatch:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
+        self.export_cache = None
         self.db = sqlite3.connect(directory / "dispatch.db", isolation_level=None,
                                   check_same_thread=False, cached_statements=256)
         self.db.row_factory = sqlite3.Row
@@ -38,7 +39,11 @@ class Dispatch:
             db.execute("BEGIN")
             try:
                 if method == "GET" and path == "/_test/export":
-                    result = 200, storage.export_state(db)
+                    if self.export_cache is None:
+                        self.export_cache = json.dumps(
+                            storage.export_state(db), separators=(",", ":")
+                        ).encode("ascii")
+                    result = 200, self.export_cache
                 elif method == "POST" and path == "/_test/import":
                     storage.import_state(db, body)
                     result = 204, None
@@ -48,6 +53,8 @@ class Dispatch:
                 else:
                     result = domain.request(db, method, path, query, auth, key, body)
                 db.commit()
+                if method == "POST":
+                    self.export_cache = None
                 return result
             except BaseException:
                 db.rollback()
@@ -89,7 +96,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()
             status, result = 500, error("internal_error", "Unable to complete the request")
-        payload = b"" if result is None else json.dumps(result, separators=(",", ":")).encode()
+        if isinstance(result, bytes):
+            payload = result
+        elif result is None:
+            payload = b""
+        else:
+            payload = json.dumps(result, separators=(",", ":")).encode()
         try:
             self.send_response(status)
             if payload:
