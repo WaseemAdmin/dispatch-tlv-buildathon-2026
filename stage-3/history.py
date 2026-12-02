@@ -19,6 +19,7 @@ def _cutoff(db, query):
 def order_as_of(db, row, query):
     at = _cutoff(db, query)
     result = domain.order_view(row)
+    result["eta"] = None
     if result["placed_at"] > at:
         domain.not_found()
     result["status"] = "placed"
