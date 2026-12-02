@@ -62,6 +62,9 @@ def _finish(at, location, order, travel):
     pickup = max(order.ready, at + travel(location, order.restaurant, at))
     if order.second is None:
         return pickup + travel(order.restaurant, order.dropoff, pickup)
+    if order.second == order.restaurant:
+        pickup = max(pickup, order.second_ready)
+        return pickup + travel(order.restaurant, order.dropoff, pickup)
     forward, reverse = _two_pickup_arrivals(at, location, order, travel, pickup)
     return min(forward, reverse)
 
@@ -109,8 +112,9 @@ def _route_projection(at, actor, stops, orders, travel, target=None, prefix=None
             destination = order.second
         if index == 0 and locked:
             left = actor.departed_at
-            time = max(at, left + travel(location, destination, left))
-        else:
+            duration = 0 if location == destination else travel(location, destination, left)
+            time = max(at, left + duration)
+        elif location != destination:
             time += travel(location, destination, time)
         if action == "dropoff":
             score += _value(order, time)
@@ -153,7 +157,12 @@ def _insertion_suffixes(route, order, first, thorough):
     pickup, dropoff = (order.id, "pickup"), (order.id, "dropoff")
     if order.second is not None:
         second = (order.id, "second_pickup")
-        for picks in ((pickup, second), (second, pickup)):
+        permutations = ((pickup, second), (second, pickup))
+        if order.second == order.restaurant and order.second_ready == order.ready:
+            # Identical stops have identical scores in either order; keep the
+            # primary-first permutation that wins the existing tie break.
+            permutations = permutations[:1]
+        for picks in permutations:
             if not thorough:
                 yield len(route), [*picks, dropoff]
                 continue
