@@ -34,3 +34,18 @@ The exact candidate passed all 5 Stage 1 and 6 Stage 2 shipped checks. Desktop a
 On generated day 20261203, the original candidate at `d2491e7` scored 40,391,640 agorot. Forecasting the next available carrying slot raised the value to 41,755,430, with 4,867 deliveries out of 5,000 offers. The independent reference scored 41,997,377. A separate full-state day accepted and delivered all 5,000 orders and reached four simultaneous holds per courier.
 
 The occupied-fleet workload filled 200 couriers with four live orders each, then placed 50 more orders concurrently. At `5a8b3b4`, a client using the local relay saw three responses exceed one second and a maximum of 1,038 ms. Reusing route prefixes and narrowing the database projection preserved the generated day's result. On the frozen build the reviewer ran the client inside the internal Docker network. All 50 placements returned 201 with p95 of 761 ms and a maximum of 803 ms. QA reconciled the new orders and replay responses.
+
+## Stage 3
+
+| Release fact | Recorded value |
+| --- | --- |
+| Freeze tag | `dispatch-stage-3` |
+| Commit | `ffc1d8ef712fe36ff993d703c6989cad050c14c3` |
+| Stage folder tree | `dc5fbfb2c9b7e77c01051d47b6242f44c84ddd65` |
+| Full independent run | `checks/qa-reviewer-graded/stage3-ffc1d8ef712f-20261202T130404-496867` |
+| Focused recovery recheck | `checks/qa-reviewer-graded/stage3-ffc1d8ef712f-20261202T131144-498136` |
+| Reproduction | Run `bash checks/qa-reviewer-graded/run_stage3.sh ffc1d8ef712fe36ff993d703c6989cad050c14c3 all` in WSL. The focused run uses `occupied` in place of `all`. |
+
+All 17 shipped checks across the three released stages passed. Both frozen predecessor images supplied active transfer fixtures. The broad run completed the contract, console, upgrade and day phases. It exited 1 because the occupied-fleet driver's restart-health probe could not import a QA module. The reviewer corrected the driver's import path and reran that entire phase on the same source tree. The rerun exited 0. All 50 concurrent admissions returned 201, the maximum latency was 675 ms, and every reply replayed after both SIGKILL and cross-container restore.
+
+On generated day 20261204, Dispatch delivered 3,351 orders from 5,000 offers, including 732 scheduled orders. The audit reconciled 331 late reports and 136 deliveries received out of timestamp order. Value was 27,671,195 agorot against the reviewer's matched reference of 27,770,830. The full-storage workload delivered all 5,000 orders and reconciled 522 late reports. The reference evidence is in `checks/qa-reviewer-graded/stage3-reference-ffc1d8e-seed-20261204.log`.
