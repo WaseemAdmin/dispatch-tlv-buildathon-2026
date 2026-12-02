@@ -54,14 +54,18 @@ def _value(order, finish):
     return order.price * (1800 - max(0, late)) // 1800
 
 
-def _route_projection(at, actor, stops, orders, target=None):
-    time, location = at, actor.location
-    score, arrival = 0, at
+def _route_projection(at, actor, stops, orders, target=None, prefix=None, checkpoints=None):
+    if prefix is None:
+        time, location, score = at, actor.location, 0
+    else:
+        time, location, score = prefix
+    locked = prefix is None and actor.locked
+    arrival = at
     for index, (order_id, action) in enumerate(stops):
         order = orders[order_id]
         destination = order.restaurant if action == "pickup" else order.dropoff
         travel = _travel(location, destination)
-        if index == 0 and actor.locked:
+        if index == 0 and locked:
             time = max(at, actor.departed_at + travel)
         else:
             time += travel
@@ -72,6 +76,8 @@ def _route_projection(at, actor, stops, orders, target=None):
             if order_id == target:
                 arrival = time
         location = destination
+        if checkpoints is not None:
+            checkpoints.append((time, location, score))
     return (time, location), score, arrival
 
 
@@ -89,26 +95,29 @@ def _queue_value(start, queue):
     return value
 
 
-def _extra_stops(route, order, first, thorough):
+def _insertion_suffixes(route, order, first, thorough):
     pickup, dropoff = (order.id, "pickup"), (order.id, "dropoff")
     if not thorough:
-        yield route + [pickup, dropoff]
+        yield len(route), [pickup, dropoff]
         return
     for pickup_index in range(first, len(route) + 1):
         for dropoff_index in range(pickup_index, len(route) + 1):
-            yield (route[:pickup_index] + [pickup] + route[pickup_index:dropoff_index]
+            yield (pickup_index, [pickup] + route[pickup_index:dropoff_index]
                    + [dropoff] + route[dropoff_index:])
 
 
-def _best_route(at, actor, orders, candidate, start, current_value, thorough, required=False,
+def _best_route(at, actor, orders, candidate, checkpoints, thorough, required=False,
                 pickup_after=None):
+    time, location, current_value = checkpoints[-1]
+    start = time, location
     queued_value = _queue_value(start, actor.queue)
     if queued_value is None and not required:
         return None
     best = None
     first = int(actor.locked) if pickup_after is None else pickup_after
-    for route in _extra_stops(actor.route, candidate, first, thorough):
-        end, value, arrival = _route_projection(at, actor, route, orders, candidate.id)
+    for index, suffix in _insertion_suffixes(actor.route, candidate, first, thorough):
+        prefix = checkpoints[index] if index else None
+        end, value, arrival = _route_projection(at, actor, suffix, orders, candidate.id, prefix)
         if not required and arrival > candidate.promise + 1800:
             continue
         new_queued = _queue_value(end, actor.queue)
@@ -121,23 +130,19 @@ def _best_route(at, actor, orders, candidate, start, current_value, thorough, re
         gain = value - current_value
         rank = gain, -arrival, -end[0]
         if best is None or rank > best[0]:
-            best = rank, route
+            best = rank, actor.route[:index] + suffix
     return best
 
 
-def _route_proximity(at, actor, orders, candidate):
-    if not actor.locked:
-        return _finish(at, actor.location, candidate)
-    order_id, action = actor.route[0]
-    first = orders[order_id]
-    location = first.restaurant if action == "pickup" else first.dropoff
-    time = max(at, actor.departed_at + _travel(actor.location, location))
-    if action == "pickup":
-        time = max(time, first.ready)
-    return _finish(time, location, candidate)
+def _route_checkpoints(at, actor, orders):
+    # Insertion never changes the stops before its pickup. Keep their exact
+    # elapsed time, location and delivered value for each possible prefix.
+    checkpoints = [(at, actor.location, 0)]
+    _route_projection(at, actor, actor.route, orders, checkpoints=checkpoints)
+    return checkpoints
 
 
-def _vacancy_candidates(at, actors, orders, candidate):
+def _vacancy_candidates(actors, projections, candidate):
     """Shortlist full couriers that can start a waiting order after a dropoff."""
     vacancies = []
     for actor in actors:
@@ -145,9 +150,9 @@ def _vacancy_candidates(at, actors, orders, candidate):
             continue
         first_dropoff = next(index for index, stop in enumerate(actor.route) if stop[1] == "dropoff")
         pickup_after = first_dropoff + 1
-        start, _, _ = _route_projection(at, actor, actor.route[:pickup_after], orders)
-        if start[0] <= candidate.promise:
-            vacancies.append((_finish(*start, candidate), actor.id, pickup_after))
+        time, location, _ = projections[actor.id][pickup_after]
+        if time <= candidate.promise:
+            vacancies.append((_finish(time, location, candidate), actor.id, pickup_after))
     return {actor_id: pickup_after
             for _, actor_id, pickup_after in sorted(vacancies)[:ROUTE_SEARCH_COURIERS]}
 
@@ -289,29 +294,30 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None):
         order = _order(candidate)
         order_map[order.id] = order
         projections = {
-            actor.id: _route_projection(at, actor, actor.route, order_map)
+            actor.id: _route_checkpoints(at, actor, order_map)
             for actor in actors.values()
         }
         nearby = sorted(
             (actor for actor in actors.values() if actor.route and actor.held < actor.capacity),
-            key=lambda actor: (_route_proximity(at, actor, order_map, order), actor.id),
+            key=lambda actor: (_finish(*projections[actor.id][int(actor.locked)][:2], order), actor.id),
         )
         selected = {actor.id for actor in nearby[:ROUTE_SEARCH_COURIERS]}
         queue_has_room = len(placed) < MAX_QUEUED_ORDERS
-        vacancies = (_vacancy_candidates(at, actors.values(), order_map, order)
+        vacancies = (_vacancy_candidates(actors.values(), projections, order)
                      if queue_has_room else {})
         best = None
         for actor in actors.values():
-            start, value, _ = projections[actor.id]
+            checkpoints = projections[actor.id]
+            start = checkpoints[-1][:2]
             if actor.held < actor.capacity:
-                option = _best_route(at, actor, order_map, order, start, value, actor.id in selected)
+                option = _best_route(at, actor, order_map, order, checkpoints, actor.id in selected)
                 if option is not None:
                     (gain, arrival, end), route = option
                     rank = gain, arrival, 1, end, 0, -len(actor.queue)
                     if 4 * gain >= 3 * order.price and (best is None or rank > best[0]):
                         best = rank, actor, route, None
             if actor.id in vacancies:
-                option = _best_route(at, actor, order_map, order, start, value, True,
+                option = _best_route(at, actor, order_map, order, checkpoints, True,
                                      pickup_after=vacancies[actor.id])
                 if option is not None:
                     (gain, arrival, end), _ = option
@@ -350,8 +356,8 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None):
     for actor in actors.values():
         while actor.queue and actor.held < actor.capacity:
             order = actor.queue.pop(0)
-            start, value, _ = _route_projection(at, actor, actor.route, order_map)
-            _, route = _best_route(at, actor, order_map, order, start, value, True, required=True)
+            checkpoints = _route_checkpoints(at, actor, order_map)
+            _, route = _best_route(at, actor, order_map, order, checkpoints, True, required=True)
             assign(actor, order, route)
 
     positions = {}
