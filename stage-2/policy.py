@@ -100,12 +100,14 @@ def _extra_stops(route, order, first, thorough):
                    + [dropoff] + route[dropoff_index:])
 
 
-def _best_route(at, actor, orders, candidate, start, current_value, thorough, required=False):
+def _best_route(at, actor, orders, candidate, start, current_value, thorough, required=False,
+                pickup_after=None):
     queued_value = _queue_value(start, actor.queue)
     if queued_value is None and not required:
         return None
     best = None
-    for route in _extra_stops(actor.route, candidate, int(actor.locked), thorough):
+    first = int(actor.locked) if pickup_after is None else pickup_after
+    for route in _extra_stops(actor.route, candidate, first, thorough):
         end, value, arrival = _route_projection(at, actor, route, orders, candidate.id)
         if not required and arrival > candidate.promise + 1800:
             continue
@@ -133,6 +135,21 @@ def _route_proximity(at, actor, orders, candidate):
     if action == "pickup":
         time = max(time, first.ready)
     return _finish(time, location, candidate)
+
+
+def _vacancy_candidates(at, actors, orders, candidate):
+    """Shortlist full couriers that can start a waiting order after a dropoff."""
+    vacancies = []
+    for actor in actors:
+        if actor.held != actor.capacity or actor.held < 2 or actor.queue:
+            continue
+        first_dropoff = next(index for index, stop in enumerate(actor.route) if stop[1] == "dropoff")
+        pickup_after = first_dropoff + 1
+        start, _, _ = _route_projection(at, actor, actor.route[:pickup_after], orders)
+        if start[0] <= candidate.promise:
+            vacancies.append((_finish(*start, candidate), actor.id, pickup_after))
+    return {actor_id: pickup_after
+            for _, actor_id, pickup_after in sorted(vacancies)[:ROUTE_SEARCH_COURIERS]}
 
 
 def _improve_tail(at, actor, orders):
@@ -280,6 +297,9 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None):
             key=lambda actor: (_route_proximity(at, actor, order_map, order), actor.id),
         )
         selected = {actor.id for actor in nearby[:ROUTE_SEARCH_COURIERS]}
+        queue_has_room = len(placed) < MAX_QUEUED_ORDERS
+        vacancies = (_vacancy_candidates(at, actors.values(), order_map, order)
+                     if queue_has_room else {})
         best = None
         for actor in actors.values():
             start, value, _ = projections[actor.id]
@@ -290,7 +310,17 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None):
                     rank = gain, arrival, 1, end, 0, -len(actor.queue)
                     if 4 * gain >= 3 * order.price and (best is None or rank > best[0]):
                         best = rank, actor, route, None
-            if len(placed) < MAX_QUEUED_ORDERS and len(actor.queue) < MAX_QUEUED_PER_COURIER:
+            if actor.id in vacancies:
+                option = _best_route(at, actor, order_map, order, start, value, True,
+                                     pickup_after=vacancies[actor.id])
+                if option is not None:
+                    (gain, arrival, end), _ = option
+                    rank = gain, arrival, 0, end + start[0], 0, 0
+                    if 4 * gain >= 3 * order.price and (best is None or rank > best[0]):
+                        # Only reserve the order. The slot and route change take
+                        # effect after the dropoff report frees capacity.
+                        best = rank, actor, None, 0
+            if queue_has_room and len(actor.queue) < MAX_QUEUED_PER_COURIER:
                 option = _insert(start, actor.queue, order)
                 if option is not None:
                     (gain, arrival, occupation, displacement), position = option
