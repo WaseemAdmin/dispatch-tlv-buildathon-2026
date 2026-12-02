@@ -23,6 +23,7 @@ class Dispatch:
         directory.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.export_cache = None
+        self.installed_snapshot = None
         self.db = sqlite3.connect(directory / "dispatch.db", isolation_level=None,
                                   check_same_thread=False, cached_statements=256)
         self.db.row_factory = sqlite3.Row
@@ -36,6 +37,10 @@ class Dispatch:
             return 200, {"status": "ok"}
         with self.lock:
             db = self.db
+            if (method == "POST" and path == "/_test/import"
+                    and self.installed_snapshot is not None and body == self.installed_snapshot):
+                return 204, None
+            initial_changes = db.total_changes
             db.execute("BEGIN")
             try:
                 if method == "GET" and path == "/_test/export":
@@ -54,8 +59,11 @@ class Dispatch:
                 else:
                     result = domain.request(db, method, path, query, auth, key, body)
                 db.commit()
-                if method == "POST":
+                if db.total_changes != initial_changes:
                     self.export_cache = None
+                    self.installed_snapshot = None
+                if method == "POST" and path == "/_test/import":
+                    self.installed_snapshot = body
                 return result
             except BaseException:
                 db.rollback()
