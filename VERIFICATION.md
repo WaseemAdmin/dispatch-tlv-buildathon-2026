@@ -17,3 +17,20 @@ The reviewer built a clean detached checkout, ran the default container command 
 On generated day 20261202, the service accepted and delivered 4,477 of 5,000 offers. Its value was 37,578,513 agorot. The reviewer's reference accepted and delivered 4,435 for 37,264,200 agorot. QA reconciled order and courier state, ledger totals, historical retry responses and the final summary after process loss and transfer between containers.
 
 A second day used 300 restaurants and 200 couriers and delivered all 5,000 offers on time. Fifty simultaneous reads at full volume matched the expected results. The full snapshot took 208 ms to export and 754 ms to import. In the separate concurrent mutation and replay checks, p99 was 467 ms and the maximum was 491 ms across 410 normal calls. The held judging days and private tests remain organizer-only.
+
+## Stage 2
+
+| Release fact | Recorded value |
+| --- | --- |
+| Freeze tag | `dispatch-stage-2` |
+| Commit | `643852ba66e95b32042c3c711e28b05e23af63fb` |
+| Stage folder tree | `a9b0d5431026145d82bf3f2bde62f882aad6cb3e` |
+| Full independent run | `checks/qa-reviewer-graded/stage2-643852ba66e9-20261202T124608-495034` |
+| Occupied fleet | `checks/qa-reviewer-graded/stage2-occupied-643852ba66e9-20261202T124507-494722-internal` |
+| Reproduction | Run `bash checks/qa-reviewer-graded/run_stage2.sh 643852ba66e95b32042c3c711e28b05e23af63fb all` and `bash checks/qa-reviewer-graded/run_stage2_occupied.sh 643852ba66e95b32042c3c711e28b05e23af63fb` in WSL |
+
+The exact candidate passed all 5 Stage 1 and 6 Stage 2 shipped checks. Desktop and mobile Chromium checks exercised token failure, empty and populated views, filtering and refresh. The audit continued an active day transferred from the frozen Stage 1 service, including seven legacy replay cases. It also checked shared pay, route locks, historical queries, crash recovery and state transfer on the native Stage 2 image.
+
+On generated day 20261203, the original candidate at `d2491e7` scored 40,391,640 agorot. Forecasting the next available carrying slot raised the value to 41,755,430, with 4,867 deliveries out of 5,000 offers. The independent reference scored 41,997,377. A separate full-state day accepted and delivered all 5,000 orders and reached four simultaneous holds per courier.
+
+The occupied-fleet workload filled 200 couriers with four live orders each, then placed 50 more orders concurrently. At `5a8b3b4`, three responses exceeded one second and the maximum was 1,038 ms. Reusing route prefixes and narrowing the database projection preserved the generated day's result. All 50 placements returned 201 on the frozen build, with p95 of 761 ms and a maximum of 803 ms. QA reconciled the new orders and replay responses.
