@@ -9,4 +9,11 @@ Dispatch is a local food-delivery service built by four Band Desktop seats. Cust
 | Frontend Engineer Graded | Implement the dispatch policy, packaging and user-facing interface |
 | QA Reviewer Graded | Build clean revisions, exercise the packaged service, reconcile outcomes and report release findings |
 
-Start Stage 1 using [its run instructions](stage-1/RUN.md). The [factory guide](FACTORY.md) describes how to reproduce the working arrangement. The [seat mandates](mandates/) identify the models and standing instructions used for this run.
+| Stage | Service | Run locally |
+| --- | --- | --- |
+| 1 | One-order dispatch, ledger, idempotency and state transfer | [Stage 1 startup](stage-1/RUN.md) |
+| 2 | Multi-order routes, shared travel pay, historical queries and the operations console | [Stage 2 startup](stage-2/RUN.md) |
+| 3 | Traffic, shifts, scheduled orders, late reports and delivery estimates | [Stage 3 startup](stage-3/RUN.md) |
+| 4 | Cancellations, offline couriers, undo and two-restaurant orders | [Stage 4 startup](stage-4/RUN.md) |
+
+The [release record](VERIFICATION.md) links exact source trees to measured outcomes. The [factory guide](FACTORY.md) describes the working arrangement, and the [seat mandates](mandates/) identify the models and standing instructions used for this run.
