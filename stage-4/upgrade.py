@@ -24,6 +24,13 @@ V2_COLUMNS = {
     "orders": V1_COLUMNS["orders"] + ["pay"],
 }
 
+V3_COLUMNS = {
+    **V2_COLUMNS,
+    "meta": V2_COLUMNS["meta"] + ["traffic"],
+    "couriers": V2_COLUMNS["couriers"] + ["shift_start", "shift_end", "last_report_at"],
+    "orders": V2_COLUMNS["orders"] + ["scheduled_for"],
+}
+
 
 def from_stage_two(db):
     # Older stages required globally nondecreasing report times. The last report

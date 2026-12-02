@@ -5,6 +5,37 @@ import json
 import domain
 
 
+def validate(db, rider):
+    raw = rider["undo_record"]
+    if raw is None:
+        return
+    prior = json.loads(raw)
+    expected = {"event", "order_id", "location", "held", "route", "status",
+                "picked_up_at", "second_picked_up_at", "delivered_at", "pay"}
+    if type(prior) is not dict or set(prior) != expected:
+        domain.invalid("Invalid undo record")
+    event = prior["event"]
+    actions = {"picked_up": "pickup", "second_picked_up": "second_pickup", "delivered": "dropoff"}
+    held, route, oid = prior["held"], prior["route"], prior["order_id"]
+    if (event not in actions or type(held) is not list or oid not in held or
+            len(held) != len(set(held)) or len(held) > rider["capacity"] or
+            type(route) is not list or not route or route[0] != [oid, actions[event]] or
+            set(held) != set(prior["pay"]) or prior["status"] not in ("dispatched","picked_up")):
+        domain.invalid("Inconsistent undo record")
+    if type(prior["location"]) is not list or len(prior["location"]) != 2:
+        domain.invalid("Invalid undo location")
+    for coordinate in prior["location"]:
+        domain.integer(coordinate, 0, 399)
+    for order_id in held:
+        row = domain.order(db, order_id)
+        if row is None or row["courier_id"] != rider["courier_id"]:
+            domain.invalid("Undo refers to a different courier's order")
+        domain.integer(prior["pay"][order_id], 0)
+    if any(not isinstance(stop, list) or len(stop) != 2 or stop[0] not in held or
+           stop[1] not in actions.values() for stop in route):
+        domain.invalid("Invalid route in undo record")
+
+
 def capture(db, rider, body):
     held = json.loads(rider["order_ids"])
     target = domain.order(db, body["order_id"])

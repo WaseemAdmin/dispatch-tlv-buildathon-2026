@@ -7,10 +7,12 @@ import sqlite3
 import zlib
 
 import upgrade
+import legacy_undo
 
 
-FORMAT = "dispatch.rows.v3"
-OLDER_SCHEMAS = {"dispatch.rows.v1": upgrade.V1_COLUMNS, "dispatch.rows.v2": upgrade.V2_COLUMNS}
+FORMAT = "dispatch.rows.v4"
+OLDER_SCHEMAS = {"dispatch.rows.v1": upgrade.V1_COLUMNS, "dispatch.rows.v2": upgrade.V2_COLUMNS,
+                 "dispatch.rows.v3": upgrade.V3_COLUMNS}
 
 
 class InvalidSnapshot(ValueError):
@@ -81,10 +83,13 @@ def import_state(db, document):
             db.executemany("INSERT INTO " + quoted + " (" + fields + ") VALUES (" + params + ")", rows)
         if version == "dispatch.rows.v1":
             upgrade.from_stage_one(db)
-        if version != FORMAT:
+        if version in ("dispatch.rows.v1", "dispatch.rows.v2"):
             upgrade.from_stage_two(db)
+        if version != FORMAT:
+            legacy_undo.restore(db)
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise InvalidSnapshot()
-    except (ValueError, TypeError, KeyError, UnicodeError, OverflowError,
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, StopIteration,
+            UnicodeError, OverflowError, RecursionError,
             zlib.error, sqlite3.IntegrityError, sqlite3.ProgrammingError) as exc:
         raise InvalidSnapshot("Invalid state transfer document") from exc
