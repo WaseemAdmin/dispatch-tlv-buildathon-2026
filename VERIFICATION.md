@@ -49,3 +49,34 @@ The occupied-fleet workload filled 200 couriers with four live orders each, then
 All 17 shipped checks across the three released stages passed. Both frozen predecessor images supplied active transfer fixtures. The broad run completed the contract, console, upgrade and day phases. It exited 1 because the occupied-fleet driver's restart-health probe could not import a QA module. The reviewer corrected the driver's import path and reran that entire phase on the same source tree. The rerun exited 0. All 50 concurrent admissions returned 201, the maximum latency was 675 ms, and every reply replayed after both SIGKILL and cross-container restore.
 
 On generated day 20261204, Dispatch delivered 3,351 orders from 5,000 offers, including 732 scheduled orders. The audit reconciled 331 late reports and 136 deliveries received out of timestamp order. Value was 27,671,195 agorot against the reviewer's matched reference of 27,770,830. The full-storage workload delivered all 5,000 orders and reconciled 522 late reports. The reference evidence is in `checks/qa-reviewer-graded/stage3-reference-ffc1d8e-seed-20261204.log`.
+
+## Stage 4
+
+| Release fact | Recorded value |
+| --- | --- |
+| Freeze tag | `dispatch-stage-4` |
+| Reviewed commit | `ddd364c5b7312d6a5c52fb43e93a730696c33604` |
+| Stage folder tree | `cb53a464876b8b0cb8c8b3405d93626af13dbb09` |
+| Full independent run | `checks/qa-reviewer-graded/stage4-ddd364c5b731-20261202T133803-503452` |
+| Targeted trace and two-site occupied-fleet test | `checks/qa-reviewer-graded/stage4-extra-ddd364c5b731-20261202T133621-502785` |
+| Reproduction | Use the QA seat's `run_stage4.sh` and `run_stage4_extra.sh` in WSL, each with the full reviewed commit and `all`. |
+
+The first integrated candidate, `932e7f2ead3c39313dffa7fa5ad09e4baa043502`, passed the 23 released examples and a 5,000-delivery storage workload. The separate generated-day audit failed after its first restart. For order `o00000466`, the courier's communicated route gave a delivery estimate of 9,610 seconds and the service returned 10,058. The reviewer traced the first disagreement to offer 906. Undoing a pickup on courier `c195` restored an older route suffix. Full evidence is in `checks/qa-reviewer-graded/stage4-932e7f2ead3c-20261202T132708-500369` and `stage4-extra-932e7f2ead3c-20261202T133407-502112` under the same directory.
+
+The repaired candidate preserves the published route for orders still held and restores the rescinded stop at the front. The targeted check followed the same seed through 1,300 offers. With 800 orders held across 200 couriers, all 50 concurrent two-restaurant placements returned 201 within 886 ms. The reviewer replayed the responses after process loss and cross-container transfer. The single-restaurant burst on this candidate had a maximum latency of 771 ms. The reviewer also exercised shared-pay rollback, removal and restoration of a ledger entry, redispatch, denied cancellations, partial two-restaurant pickups and operations views on desktop and mobile.
+
+On generated day 20261205, the service accepted 3,120 of 5,000 orders and delivered 3,022. Customers cancelled the other 98. The independent calculation matched the final ledger and value of 23,998,110 agorot. The day included 424 accepted two-restaurant orders, 121 undos, 333 late reports and 24 couriers going offline. The reviewer audited the day after process loss and again after moving the state to another container. The maximum normal request latency was 337 ms across both instances during this run.
+
+The separate storage workload accepted and delivered 5,000 of 5,000 orders, including 615 two-restaurant orders and 510 late reports. At full volume, exporting took 276 ms and importing took 908 ms. The service's two containers recorded peak memory of 65,081,344 and 66,752,512 bytes. The new candidate passed all 23 released checks, each predecessor migration, and each native lifecycle and load phase in both review scripts. Both scripts exited 0. The legacy-origin case below is an explicit exception measured by the reviewer.
+
+The reviewer's independent implementation of the published starting policy achieved 23,844,996 agorot on the same offers. Dispatch gained 153,114 agorot, or 0.6421%. These measurements are for the released generator and seed. Only the organizers can measure the held judging days.
+
+### Legacy first-pickup limitation
+
+The Stage 4 contract requires undo to restore the courier's previous location, including after importing earlier state. Frozen Stages 1 through 3 discarded the initial location when a courier reported its first pickup. Two distinct initial locations produced byte-identical exports in each format. When an imported courier has only that first pickup on record, Stage 4 restores the order, route and financial effects and uses the retained pickup location. The original location is unrecoverable. Later stops with a retained preceding position and reports first accepted by Stage 4 have a recoverable origin. The independent review used actual frozen images, two distinct seeds and their complete transfer documents. The coordinator's separate check is in `checks/coordinator/legacy_origin_check.py`.
+
+## Clean-checkout verification
+
+Run `bash checks/coordinator/final_check.sh <result-commit>` from the enclosing workspace in WSL. The script clones the local repository into a new evidence directory, checks the four tree IDs against their annotated tags, checks the original mandates against the initial commit and records the organizer revision. It invokes the organizer's submission check and its all-folder isolated run. The resulting directory under `checks/coordinator/final-<commit-prefix>-<UTC-time>/` contains `layout.log`, `isolated/summary.json`, the per-folder reports and logs, and `exits.json`. The service checks and the whole-room submission gate have separate exit codes.
+
+The submission checker reported one problem, a missing `room.json`. The guide requires Band's unchanged **Download full session** export from the console. This agent seat has room messaging and task tools. Its available interfaces do not provide that download. The room and its task history remain local to the assignment, and the submission gate remains open.

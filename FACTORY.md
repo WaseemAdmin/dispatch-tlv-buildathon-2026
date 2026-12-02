@@ -19,3 +19,9 @@ In Stage 2, the backend engineer and planner owner reduced database row conversi
 In Stage 4, all shipped examples passed while a generated day exposed a disagreement between a courier's route and the service's delivery estimate. The reviewer located the first disagreement at offer 906. A mistaken pickup had reordered two later deliveries. Undoing the pickup silently restored their old order. The coordinator changed undo to restore the first stop while keeping the remaining route the courier had received. The planner owner separately reused equivalent forecasts for co-located pickups.
 
 The freeze rule had a real cost. Earlier stages overwrote a courier's original location at its first pickup. After the Stage 4 requirements arrived, the team proved that two different seed locations could give the same frozen export. Stage 4 reconstructs undo information from retained predecessor receipts when possible and captures the complete origin for new reports. Exact restoration of an unrecorded predecessor origin remains a contract gap. Future teams can preserve original seed data as part of their ordinary persistence design.
+
+## Measured time and model usage
+
+The first coordinator clock reading was 13:16:37 on 2 December 2026, UTC+02:00. The four Git freeze tags were created at 13:55:08, 14:53:54, 15:15:30 and 15:48:20 on that clock. Requirements, implementation, independent reviews, repairs and freezes took 2 hours, 31 minutes and 43 seconds. Final clean-checkout verification followed.
+
+The coordinator and backend seats used GPT-6.2 Astra. The frontend and QA seats used GPT-6.2 Sol. Each seat supplied a provider-session usage snapshot. The repository's `usage.json` combines the counts by model and records the first and last included provider timestamps. A snapshot taken while a seat is active excludes later work by that seat. The organizer's price table has no rate for either model, so the measured cost is reported in tokens.
