@@ -81,4 +81,7 @@ def apply(db, rider, body):
         UPDATE couriers SET x=?,y=?,delivered_count=delivered_count-?,
             undo_record=NULL,last_report_at=? WHERE courier_id=?
     """, (*prior["location"], int(delivery), domain.encoded_time(at), courier_id))
-    domain.save_route(db, courier_id, prior["held"], prior["route"], at)
+    # Retain the route the courier has since received for its original orders.
+    # Only the undone stop and work released by the undo implicitly change it.
+    remaining = [stop for stop in json.loads(rider["route"]) if stop[0] in prior["held"]]
+    domain.save_route(db, courier_id, prior["held"], [prior["route"][0], *remaining], at)
