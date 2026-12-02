@@ -46,6 +46,7 @@ class Dispatch:
                     result = 200, self.export_cache
                 elif method == "POST" and path == "/_test/import":
                     storage.import_state(db, body)
+                    domain.validate_snapshot(db)
                     result = 204, None
                 elif method == "POST" and path == "/_test/reset":
                     domain.reset(db, body)
