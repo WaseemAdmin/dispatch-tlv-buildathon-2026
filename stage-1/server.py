@@ -33,7 +33,7 @@ class Dispatch:
 
     def handle(self, method, path, query, auth, key, body):
         if method == "GET" and path == "/health":
-            return 200, {"ok": True}
+            return 200, {"status": "ok"}
         with self.lock:
             db = self.db
             db.execute("BEGIN")
