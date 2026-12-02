@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Dispatch Operations</title>
+<style>
+  :root {
+    font-family: Inter, Roboto, system-ui, sans-serif;
+    color: #19243a;
+    background: #f1f4f8;
+    font-synthesis: none;
+    --navy: #142541;
+    --muted: #53647d;
+    --line: #dce3ed;
+    --accent: #195b57;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-width: 0; }
+  h1, h2, p, dl, dd { margin: 0; }
+  button, input, select { font: inherit; }
+  button, select { cursor: pointer; }
+  button:disabled, select:disabled { cursor: wait; opacity: .58; }
+  :focus-visible { outline: 3px solid #168c82; outline-offset: 3px; }
+  .shell { width: min(100% - 64px, 1440px); margin-inline: auto; }
+  header { background: var(--navy); color: #fff; border-bottom: 4px solid #55c6ad; }
+  .masthead { display: flex; justify-content: space-between; align-items: center; min-height: 84px; gap: 20px; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand-mark { width: 32px; height: 32px; border: 2px solid #6edac0; border-radius: 10px; position: relative; flex: none; }
+  .brand-mark::before, .brand-mark::after { content: ""; position: absolute; background: #6edac0; left: 6px; height: 3px; width: 15px; border-radius: 3px; transform: skewX(-28deg); }
+  .brand-mark::before { top: 9px; }
+  .brand-mark::after { top: 16px; width: 11px; }
+  h1 { font-size: clamp(1.15rem, 3vw, 1.55rem); letter-spacing: -.035em; }
+  main { padding-block: 32px 56px; }
+  .panel, .access { border: 1px solid var(--line); border-radius: 14px; background: #fff; }
+  .access { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px; padding: 20px; }
+  .access label, .filter label { font-size: .8rem; font-weight: 700; color: #364762; }
+  .field { display: grid; gap: 6px; flex: 1 1 220px; max-width: 390px; }
+  input, select { min-height: 42px; color: #19243a; border: 1px solid #aebcd0; border-radius: 8px; background: #fff; padding: 8px 11px; min-width: 0; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { min-height: 42px; padding: 8px 17px; border-radius: 8px; font-weight: 650; border: 1px solid #aebcd0; background: #fff; color: var(--navy); }
+  .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .primary:hover:not(:disabled) { background: #134945; }
+  .secondary:hover:not(:disabled) { background: #edf3f8; }
+  .notice { padding: 16px 18px; margin-top: 16px; color: var(--muted); font-size: .92rem; }
+  .error { background: #fff3f1; color: #8b3027; border: 1px solid #edc3bc; border-radius: 10px; }
+  #day { margin-top: 26px; }
+  h2 { font-size: 1.15rem; letter-spacing: -.025em; }
+  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+  .metric { padding: 16px 18px 18px; min-width: 0; }
+  .metric dt { color: var(--muted); font-size: .82rem; font-weight: 640; }
+  .metric dd { font-weight: 730; font-size: clamp(1.3rem, 2.4vw, 2.15rem); letter-spacing: -.055em; margin-top: 6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .metric:last-child { background: #e8f6f1; border-color: #bbdfd4; }
+  .metric:last-child dd { color: #174f47; }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1.07fr) minmax(0, 1fr); gap: 18px; align-items: start; margin-top: 22px; }
+  .workspace .panel { min-width: 0; overflow: hidden; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 18px; min-height: 80px; }
+  .filter { display: flex; gap: 8px; align-items: center; }
+  .filter select { min-height: 38px; max-width: 100%; }
+  .row { display: grid; gap: 10px; align-items: start; padding: 12px 16px; min-height: 54px; border-top: 1px solid var(--line); font-size: .83rem; }
+  .fleet .row { grid-template-columns: minmax(64px, .65fr) minmax(85px, .72fr) minmax(36px, .34fr) minmax(80px, .7fr) minmax(100px, 1.5fr); }
+  .orders .row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .columns { min-height: 0; background: #f7f9fc; color: var(--muted); font-size: .72rem; font-weight: 700; }
+  .cell { min-width: 0; overflow-wrap: anywhere; }
+  .identity { font-weight: 730; }
+  .route { color: #344765; line-height: 1.55; }
+  .status { display: inline-block; max-width: 100%; padding: 3px 7px; border-radius: 6px; font-size: .74rem; line-height: 1.3; font-weight: 680; background: #e9eef5; color: #344765; }
+  .status[data-status="to_pickup"], .status[data-status="dispatched"] { color: #265273; background: #e4f0fb; }
+  .status[data-status="to_dropoff"], .status[data-status="picked_up"] { color: #704713; background: #fff0d6; }
+  .status[data-status="delivered"] { color: #23574b; background: #dcf2eb; }
+  .empty { border-top: 1px solid var(--line); padding: 18px; color: var(--muted); font-size: .88rem; }
+  @media (max-width: 1050px) { .workspace { grid-template-columns: 1fr; } }
+  @media (max-width: 620px) {
+    .shell { width: calc(100% - 28px); }
+    .masthead { min-height: 68px; }
+    main { padding-top: 18px; }
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .metric, .access { padding: 13px; }
+    .panel-head { min-height: 62px; padding: 13px; }
+    .fleet .row { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(32px, .45fr) minmax(0, 1.25fr); }
+    .fleet .columns :last-child, .fleet .route:empty { display: none; }
+    .fleet .route { grid-column: 1 / -1; }
+    .fleet .route::before { content: "Route"; font-weight: 700; color: var(--muted); margin-right: 8px; }
+  }
+  @media (max-width: 460px) {
+    .row { gap: 7px; padding-inline: 10px; }
+    .status { padding-inline: 4px; }
+  }
+</style>
+</head>
+<body>
+<header><div class="shell masthead"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><h1>Dispatch Operations</h1></div></div></header>
+<main class="shell">
+  <form class="access" id="access">
+    <div class="field">
+      <label for="token">Ops token</label>
+      <input id="token" data-testid="console-token" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="buttons">
+      <button id="open" class="primary" data-testid="console-open" type="submit">Open day</button>
+      <button id="refresh" class="secondary" data-testid="console-refresh" type="button" disabled>Refresh</button>
+    </div>
+  </form>
+  <p id="message" class="notice" role="status">Enter your ops token to open the current day.</p>
+  <p id="error" class="notice error" data-testid="console-error" role="alert" hidden></p>
+  <section id="day" aria-label="Current dispatch day" hidden></section>
+  <template id="dashboard">
+    <h2>Day overview</h2>
+    <dl class="metrics">
+      <div class="panel metric"><dt>Day time (seconds)</dt><dd data-testid="summary-at"></dd></div>
+      <div class="panel metric"><dt>Accepted orders</dt><dd data-testid="summary-accepted"></dd></div>
+      <div class="panel metric"><dt>Delivered orders</dt><dd data-testid="summary-delivered"></dd></div>
+      <div class="panel metric"><dt>Delivery value (agorot)</dt><dd data-testid="summary-value"></dd></div>
+    </dl>
+    <div class="workspace">
+      <section class="panel fleet" aria-labelledby="courier-heading">
+        <div class="panel-head"><h2 id="courier-heading">Couriers</h2></div>
+        <div class="row columns" aria-hidden="true"><span>Courier</span><span>Status</span><span>Load</span><span>Shift</span><span>Remaining route</span></div>
+        <div data-testid="couriers"></div>
+        <p class="empty" id="fleet-empty" hidden>No couriers are seeded for this day.</p>
+      </section>
+      <section class="panel orders" aria-labelledby="order-heading">
+        <div class="panel-head">
+          <h2 id="order-heading">Orders</h2>
+          <div class="filter">
+            <label for="order-filter">Status</label>
+            <select id="order-filter" data-testid="orders-status">
+              <option value="">All orders</option>
+              <option value="placed">Placed</option>
+              <option value="dispatched">Dispatched</option>
+              <option value="picked_up">Picked up</option>
+              <option value="delivered">Delivered</option>
+            </select>
+          </div>
+        </div>
+        <div class="row columns" aria-hidden="true"><span>Order</span><span>Restaurant</span><span>Status</span><span>Courier</span></div>
+        <div data-testid="orders"></div>
+        <p class="empty" id="orders-note" role="status" hidden></p>
+      </section>
+    </div>
+  </template>
+</main>
+<script>
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const field = id => document.querySelector('[data-testid="' + id + '"]');
+  const day = byId('day');
+  const message = byId('message');
+  const warning = byId('error');
+  let token = null;
+  let operation;
+
+  function startOperation() {
+    operation?.abort();
+    operation = new AbortController();
+    return operation.signal;
+  }
+
+  function setBusy(busy) {
+    byId('open').disabled = busy;
+    byId('refresh').disabled = busy || token === null;
+    if (day.firstChild) byId('order-filter').disabled = busy;
+    day.setAttribute('aria-busy', String(busy));
+  }
+
+  function clearDay() {
+    token = null;
+    day.hidden = true;
+    day.replaceChildren();
+  }
+
+  function showMessage(text) {
+    message.textContent = text;
+    message.hidden = !text;
+  }
+
+  function showFailure(error) {
+    const denied = error.status === 401 || error.status === 403;
+    clearDay();
+    warning.hidden = !denied;
+    warning.textContent = denied ? 'Enter a valid ops token to see dispatch data.' : '';
+    showMessage(denied ? '' : 'Dispatch data could not be loaded. Try opening the day again.');
+  }
+
+  async function read(path, credential, signal) {
+    const response = await fetch(path, {
+      headers: { Authorization: 'Bearer ' + credential },
+      cache: 'no-store', signal,
+    });
+    if (!response.ok) throw Object.assign(new Error('Dispatch request failed'), { status: response.status });
+    if (path === '/summary' || path === '/couriers') {
+      const text = await response.text();
+      // These API fields are integers. Keep their digits without rounding and
+      // leave JSON strings, including escaped characters in IDs, untouched.
+      return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|-?\d+/g, token =>
+        token[0] === '"' ? token : '"' + token + '"'));
+    }
+    return response.json();
+  }
+
+  function readOrders(filter, credential, signal) {
+    const query = new URLSearchParams({ limit: '50' });
+    if (filter !== '') query.set('status', filter);
+    return read('/orders?' + query, credential, signal);
+  }
+
+  function cell(value, className, testId, status) {
+    const wrapper = document.createElement('span');
+    wrapper.className = 'cell ' + className;
+    const content = status ? document.createElement('span') : wrapper;
+    if (status) {
+      content.className = 'status';
+      content.dataset.status = value;
+      wrapper.append(content);
+    }
+    if (testId) content.dataset.testid = testId;
+    content.textContent = value;
+    return wrapper;
+  }
+
+  function row(id, cells) {
+    const entry = document.createElement('div');
+    entry.className = 'row';
+    entry.dataset.testid = id;
+    entry.append(...cells);
+    return entry;
+  }
+
+  function renderCouriers(couriers) {
+    field('couriers').replaceChildren(...couriers.map(courier => {
+      const id = 'courier-' + courier.courier_id;
+      return row(id, [
+        cell(courier.courier_id, 'identity'),
+        cell(courier.status, '', id + '-status', true),
+        cell(courier.order_ids.length + '/' + courier.capacity, '', id + '-load'),
+        cell(courier.shift ? courier.shift.start + '-' + courier.shift.end : '', 'shift', id + '-shift'),
+        cell(courier.route.map(stop => stop.action + ' ' + stop.order_id).join(' > '), 'route', id + '-route'),
+      ]);
+    }));
+    byId('fleet-empty').hidden = couriers.length > 0;
+  }
+
+  function renderOrders({ orders, has_more }, filter) {
+    field('orders').replaceChildren(...orders.map(order => {
+      const id = 'order-' + order.order_id;
+      return row(id, [
+        cell(order.order_id, 'identity'),
+        cell(order.restaurant_id, ''),
+        cell(order.status, '', id + '-status', true),
+        cell(order.courier_id ?? '', '', id + '-courier'),
+      ]);
+    }));
+    const note = byId('orders-note');
+    if (has_more) {
+      note.textContent = `Showing the first ${orders.length} orders. More ${filter ? 'orders match this status' : 'orders are available'}.`;
+    } else if (orders.length === 0) {
+      note.textContent = filter ? 'No orders match this status.' : 'No orders have been placed today.';
+    }
+    note.hidden = !has_more && orders.length > 0;
+  }
+
+  async function loadDay(credential, filter) {
+    const signal = startOperation();
+    warning.hidden = true;
+    showMessage('Reading dispatch data…');
+    setBusy(true);
+    try {
+      const [summary, fleet, listed] = await Promise.all([
+        read('/summary', credential, signal), read('/couriers', credential, signal),
+        readOrders(filter, credential, signal),
+      ]);
+      if (signal.aborted) return;
+      if (!day.firstChild) {
+        day.append(byId('dashboard').content.cloneNode(true));
+        byId('order-filter').addEventListener('change', filterOrders);
+      }
+      for (const name of ['at', 'accepted', 'delivered', 'value']) field('summary-' + name).textContent = summary[name];
+      renderCouriers(fleet.couriers);
+      renderOrders(listed, filter);
+      byId('order-filter').value = filter;
+      token = credential;
+      day.hidden = false;
+      showMessage('');
+    } catch (error) {
+      if (!signal.aborted) showFailure(error);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  async function filterOrders(event) {
+    const filter = event.target.value;
+    const signal = startOperation();
+    const note = byId('orders-note');
+    field('orders').replaceChildren();
+    note.textContent = 'Reading orders…';
+    note.hidden = false;
+    setBusy(true);
+    try {
+      const listed = await readOrders(filter, token, signal);
+      if (!signal.aborted) renderOrders(listed, filter);
+    } catch (error) {
+      if (!signal.aborted) showFailure(error);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
+  byId('access').addEventListener('submit', event => {
+    event.preventDefault();
+    const filter = byId('order-filter')?.value ?? '';
+    const credential = byId('token').value;
+    clearDay();
+    if (!credential || /[\x00\r\n]|[^\x00-\xff]/.test(credential)) {
+      operation?.abort();
+      showFailure({ status: 401 });
+      setBusy(false);
+      return;
+    }
+    loadDay(credential, filter);
+  });
+  byId('refresh').addEventListener('click', () => loadDay(token, byId('order-filter').value));
+  byId('token').addEventListener('input', () => {
+    operation?.abort();
+    clearDay();
+    warning.hidden = true;
+    showMessage('Open the day with this ops token.');
+    setBusy(false);
+  });
+</script>
+</body>
+</html>
