@@ -4,6 +4,11 @@ from collections import defaultdict
 from typing import NamedTuple
 
 
+# Bound the work spent projecting downstream orders while couriers are occupied.
+MAX_QUEUED_PER_COURIER = 8
+MAX_QUEUED_ORDERS = 400
+
+
 class Order(NamedTuple):
     id: str
     restaurant: tuple[int, int]
@@ -110,7 +115,8 @@ def _insert(start, queue, candidate):
 def plan(at, couriers, orders, candidate=None):
     """Return acceptance, dispatch pairs, and changed queue positions."""
     couriers = list(couriers)
-    if candidate is None and not any(row["status"] == "idle" for row in couriers):
+    has_idle = any(row["status"] == "idle" for row in couriers)
+    if candidate is None and not has_idle:
         return True, [], {}
 
     active = {}
@@ -120,6 +126,10 @@ def plan(at, couriers, orders, candidate=None):
             placed.append(row)
         else:
             active[row["order_id"]] = row
+
+    queue_full = len(placed) >= MAX_QUEUED_ORDERS
+    if queue_full and not has_idle:
+        return False, [], {}
 
     queues = defaultdict(list)
     original_positions = {}
@@ -142,10 +152,15 @@ def plan(at, couriers, orders, candidate=None):
         order = _order(candidate)
         best = None
         for courier_id, start in starts.items():
-            insertion = _insert(start, queues[courier_id], order)
+            queue = queues[courier_id]
+            # An admission involving an idle courier also releases at least one
+            # order in this response, so it can use a full shared queue budget.
+            if len(queue) >= MAX_QUEUED_PER_COURIER or (queue_full and courier_id not in idle):
+                continue
+            insertion = _insert(start, queue, order)
             if insertion is not None:
                 score, position = insertion
-                rank = (*score, -len(queues[courier_id]))
+                rank = (*score, -len(queue))
                 if best is None or rank > best[0]:
                     best = rank, courier_id, position
         if best is None:
