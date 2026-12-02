@@ -1,12 +1,13 @@
-"""Admission and dispatch decisions for the one-order courier model."""
+"""Value-aware admission and routing for couriers with several held orders."""
 
-from collections import defaultdict
+from dataclasses import dataclass
 from typing import NamedTuple
 
 
 # Bound the work spent projecting downstream orders while couriers are occupied.
 MAX_QUEUED_PER_COURIER = 8
 MAX_QUEUED_ORDERS = 400
+ROUTE_SEARCH_COURIERS = 10
 
 
 class Order(NamedTuple):
@@ -17,6 +18,18 @@ class Order(NamedTuple):
     ready: int
     promise: int
     delivery_seconds: int
+
+
+@dataclass
+class Courier:
+    id: str
+    location: tuple[int, int]
+    capacity: int
+    held: int
+    route: list[tuple[str, str]]
+    departed_at: int | None
+    locked: bool
+    queue: list[Order]
 
 
 def _travel(origin, destination):
@@ -41,16 +54,112 @@ def _value(order, finish):
     return order.price * (1800 - max(0, late)) // 1800
 
 
-def _available(at, courier, active):
-    location = (courier["x"], courier["y"])
-    if courier["status"] == "idle":
-        return at, location
-    row = active[courier["order_id"]]
-    order = _order(row)
-    if courier["status"] == "to_pickup":
-        pickup = max(at, order.ready, row["dispatched_at"] + _travel(location, order.restaurant))
-        return pickup + order.delivery_seconds, order.dropoff
-    return max(at, row["picked_up_at"] + order.delivery_seconds), order.dropoff
+def _route_projection(at, actor, stops, orders, target=None):
+    time, location = at, actor.location
+    score, arrival = 0, at
+    for index, (order_id, action) in enumerate(stops):
+        order = orders[order_id]
+        destination = order.restaurant if action == "pickup" else order.dropoff
+        travel = _travel(location, destination)
+        if index == 0 and actor.locked:
+            time = max(at, actor.departed_at + travel)
+        else:
+            time += travel
+        if action == "pickup":
+            time = max(time, order.ready)
+        else:
+            score += _value(order, time)
+            if order_id == target:
+                arrival = time
+        location = destination
+    return (time, location), score, arrival
+
+
+def _queue_value(start, queue):
+    time, location = start
+    value = 0
+    for order in queue:
+        if time > order.promise:
+            return None
+        time = _finish(time, location, order)
+        if time > order.promise + 1800:
+            return None
+        value += _value(order, time)
+        location = order.dropoff
+    return value
+
+
+def _extra_stops(route, order, first, thorough):
+    pickup, dropoff = (order.id, "pickup"), (order.id, "dropoff")
+    if not thorough:
+        yield route + [pickup, dropoff]
+        return
+    for pickup_index in range(first, len(route) + 1):
+        for dropoff_index in range(pickup_index, len(route) + 1):
+            yield (route[:pickup_index] + [pickup] + route[pickup_index:dropoff_index]
+                   + [dropoff] + route[dropoff_index:])
+
+
+def _best_route(at, actor, orders, candidate, start, current_value, thorough, required=False):
+    queued_value = _queue_value(start, actor.queue)
+    if queued_value is None and not required:
+        return None
+    best = None
+    for route in _extra_stops(actor.route, candidate, int(actor.locked), thorough):
+        end, value, arrival = _route_projection(at, actor, route, orders, candidate.id)
+        if not required and arrival > candidate.promise + 1800:
+            continue
+        new_queued = _queue_value(end, actor.queue)
+        if not required and new_queued is None:
+            continue
+        if queued_value is not None and new_queued is not None:
+            value += new_queued - queued_value
+        elif new_queued is None:
+            value -= sum(order.price for order in actor.queue)
+        gain = value - current_value
+        rank = gain, -arrival, -end[0]
+        if best is None or rank > best[0]:
+            best = rank, route
+    return best
+
+
+def _route_proximity(at, actor, orders, candidate):
+    if not actor.locked:
+        return _finish(at, actor.location, candidate)
+    order_id, action = actor.route[0]
+    first = orders[order_id]
+    location = first.restaurant if action == "pickup" else first.dropoff
+    time = max(at, actor.departed_at + _travel(actor.location, location))
+    if action == "pickup":
+        time = max(time, first.ready)
+    return _finish(time, location, candidate)
+
+
+def _improve_tail(at, actor, orders):
+    """Try single-stop moves after a report, while the courier has yet to depart."""
+    def rank(route):
+        end, value, _ = _route_projection(at, actor, route, orders)
+        queued = _queue_value(end, actor.queue)
+        return queued is not None, value + (queued or 0), -end[0]
+
+    route = actor.route
+    best, best_rank = route, rank(route)
+    for index, stop in enumerate(route):
+        remaining = route[:index] + route[index + 1:]
+        counterpart = (stop[0], "dropoff" if stop[1] == "pickup" else "pickup")
+        first, last = 0, len(remaining)
+        if stop[1] == "pickup":
+            last = remaining.index(counterpart)
+        elif counterpart in remaining:
+            first = remaining.index(counterpart) + 1
+        for position in range(first, last + 1):
+            if position == index:
+                continue
+            option = remaining[:position] + [stop] + remaining[position:]
+            score = rank(option)
+            if score > best_rank:
+                best, best_rank = option, score
+    return best
 
 
 def _insert(start, queue, candidate):
@@ -112,108 +221,113 @@ def _insert(start, queue, candidate):
     return best
 
 
-def plan(at, couriers, orders, candidate=None):
-    """Return acceptance, dispatch pairs, and changed queue positions."""
-    couriers = list(couriers)
-    has_idle = any(row["status"] == "idle" for row in couriers)
-    if candidate is None and not has_idle:
-        return True, [], {}
-
-    active = {}
+def plan(at, couriers, orders, candidate=None, reporting_courier_id=None):
+    """Return acceptance, dispatch pairs, queue position edits, and route replacements."""
+    order_map = {}
     placed = []
     for row in orders:
+        order_map[row["order_id"]] = _order(row)
         if row["status"] == "placed":
             placed.append(row)
-        else:
-            active[row["order_id"]] = row
+    if candidate is None and not placed and reporting_courier_id is None:
+        return True, [], {}, {}
 
-    queue_full = len(placed) >= MAX_QUEUED_ORDERS
-    if queue_full and not has_idle:
-        return False, [], {}
+    actors = {}
+    for row in sorted(couriers, key=lambda courier: courier["courier_id"]):
+        courier_id = row["courier_id"]
+        route = [tuple(stop) for stop in row["route"]]
+        actors[courier_id] = Courier(
+            courier_id, (row["x"], row["y"]), row["capacity"], len(row["order_ids"]),
+            route, row["departed_at"], bool(route) and courier_id != reporting_courier_id, [],
+        )
+    if reporting_courier_id is None and not any(actor.held < actor.capacity for actor in actors.values()) and (
+        candidate is None or len(placed) >= MAX_QUEUED_ORDERS
+    ):
+        return candidate is None, [], {}, {}
 
-    queues = defaultdict(list)
     original_positions = {}
-    for row in sorted(placed, key=lambda row: (row["queue_position"], row["order_id"])):
+    for row in sorted(placed, key=lambda order: (order["queue_position"], order["order_id"])):
         courier_id = row["queue_courier_id"]
-        order = _order(row)
-        queues[courier_id].append(order)
-        original_positions[order.id] = courier_id, row["queue_position"]
+        order_id = row["order_id"]
+        actors[courier_id].queue.append(order_map[order_id])
+        original_positions[order_id] = courier_id, row["queue_position"]
 
-    idle = {}
-    starts = {}
-    for courier in sorted(couriers, key=lambda row: row["courier_id"]):
-        courier_id = courier["courier_id"]
-        start = _available(at, courier, active)
-        starts[courier_id] = start
-        if courier["status"] == "idle":
-            idle[courier_id] = start[1]
+    dispatches = []
+    routes = {}
+
+    reporter = actors.get(reporting_courier_id)
+    if reporter is not None and reporter.held >= 2:
+        improved = _improve_tail(at, reporter, order_map)
+        if improved != reporter.route:
+            reporter.route = improved
+            routes[reporter.id] = improved
+
+    def assign(actor, order, route):
+        dispatches.append((actor.id, order.id))
+        actor.held += 1
+        actor.route = route
+        routes[actor.id] = route
 
     if candidate is not None:
         order = _order(candidate)
+        order_map[order.id] = order
+        projections = {
+            actor.id: _route_projection(at, actor, actor.route, order_map)
+            for actor in actors.values()
+        }
+        nearby = sorted(
+            (actor for actor in actors.values() if actor.route and actor.held < actor.capacity),
+            key=lambda actor: (_route_proximity(at, actor, order_map, order), actor.id),
+        )
+        selected = {actor.id for actor in nearby[:ROUTE_SEARCH_COURIERS]}
         best = None
-        for courier_id, start in starts.items():
-            queue = queues[courier_id]
-            # An admission involving an idle courier also releases at least one
-            # order in this response, so it can use a full shared queue budget.
-            if len(queue) >= MAX_QUEUED_PER_COURIER or (queue_full and courier_id not in idle):
-                continue
-            insertion = _insert(start, queue, order)
-            if insertion is not None:
-                score, position = insertion
-                rank = (*score, -len(queue))
-                if best is None or rank > best[0]:
-                    best = rank, courier_id, position
+        for actor in actors.values():
+            start, value, _ = projections[actor.id]
+            if actor.held < actor.capacity:
+                option = _best_route(at, actor, order_map, order, start, value, actor.id in selected)
+                if option is not None:
+                    (gain, arrival, end), route = option
+                    rank = gain, arrival, 1, end, 0, -len(actor.queue)
+                    if 4 * gain >= 3 * order.price and (best is None or rank > best[0]):
+                        best = rank, actor, route, None
+            if len(placed) < MAX_QUEUED_ORDERS and len(actor.queue) < MAX_QUEUED_PER_COURIER:
+                option = _insert(start, actor.queue, order)
+                if option is not None:
+                    (gain, arrival, occupation, displacement), position = option
+                    rank = gain, arrival, 0, occupation, displacement, -len(actor.queue)
+                    if best is None or rank > best[0]:
+                        best = rank, actor, None, position
         if best is None:
-            return False, [], {}
-        _, courier_id, position = best
-        queues[courier_id].insert(position, order)
+            return False, [], {}, {}
+        _, actor, route, position = best
+        if route is None:
+            actor.queue.insert(position, order)
+        else:
+            assign(actor, order, route)
 
-    dispatches = []
-
-    def dispatch(courier_id, order):
-        location = idle.pop(courier_id)
-        starts[courier_id] = _finish(at, location, order), order.dropoff
-        dispatches.append((courier_id, order.id))
-
-    if idle:
-        overdue = sorted((order.promise, order.id, owner, order)
-                         for owner, queue in queues.items() for order in queue
-                         if order.promise < at)
-        for _, _, owner, order in overdue:
+    idle = {actor.id: actor for actor in actors.values() if not actor.held}
+    if idle and placed:
+        overdue = sorted((order.promise, order.id, actor.id, order)
+                         for actor in actors.values() for order in actor.queue if order.promise < at)
+        for _, _, owner_id, order in overdue:
             if not idle:
                 break
-            courier_id = min(idle, key=lambda id_: (_finish(at, idle[id_], order), id_))
-            dispatch(courier_id, order)
-            queues[owner].remove(order)
+            actor = min(idle.values(), key=lambda rider: (_finish(at, rider.location, order), rider.id))
+            del idle[actor.id]
+            actors[owner_id].queue.remove(order)
+            assign(actor, order, [(order.id, "pickup"), (order.id, "dropoff")])
 
-    for courier_id in list(idle):
-        queue = queues[courier_id]
-        if queue:
-            dispatch(courier_id, queue.pop(0))
-
-    # A report or a changed queue can make a replacement courier faster than
-    # the original one. Use spare idle couriers when that preserves order value.
-    if idle:
-        heads = sorted((queue[0].promise, queue[0].id, owner)
-                       for owner, queue in queues.items() if queue and owner not in idle)
-        for _, _, owner in heads:
-            if not idle:
-                break
-            order = queues[owner][0]
-            planned_at, planned_location = starts[owner]
-            if planned_at > order.promise:
-                planned_value = -(order.price // 2)
-            else:
-                planned_value = _value(order, _finish(planned_at, planned_location, order))
-            courier_id = min(idle, key=lambda id_: (_finish(at, idle[id_], order), id_))
-            if _value(order, _finish(at, idle[courier_id], order)) > planned_value:
-                dispatch(courier_id, order)
-                queues[owner].pop(0)
+    for actor in actors.values():
+        while actor.queue and actor.held < actor.capacity:
+            order = actor.queue.pop(0)
+            start, value, _ = _route_projection(at, actor, actor.route, order_map)
+            _, route = _best_route(at, actor, order_map, order, start, value, True, required=True)
+            assign(actor, order, route)
 
     positions = {}
-    for courier_id, queue in queues.items():
-        for position, order in enumerate(queue):
-            assignment = courier_id, position
+    for actor in actors.values():
+        for index, order in enumerate(actor.queue):
+            assignment = actor.id, index
             if original_positions.get(order.id) != assignment:
                 positions[order.id] = assignment
-    return True, dispatches, positions
+    return True, dispatches, positions, routes

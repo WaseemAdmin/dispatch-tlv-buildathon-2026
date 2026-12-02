@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY *.py ./
+COPY console.html ./
 EXPOSE 8000
 
 CMD ["python", "server.py"]
