@@ -7,7 +7,7 @@
 <title>Dispatch Operations</title>
 <style>
   :root {
-    font-family: "Segoe UI", system-ui, sans-serif;
+    font-family: Inter, Roboto, system-ui, sans-serif;
     color: #19243a;
     background: #f1f4f8;
     font-synthesis: none;
@@ -134,7 +134,7 @@
         </div>
         <div class="row columns" aria-hidden="true"><span>Order</span><span>Restaurant</span><span>Status</span><span>Courier</span></div>
         <div data-testid="orders"></div>
-        <p class="empty" id="orders-empty" role="status" hidden></p>
+        <p class="empty" id="orders-note" role="status" hidden></p>
       </section>
     </div>
   </template>
@@ -236,7 +236,7 @@
     byId('fleet-empty').hidden = couriers.length > 0;
   }
 
-  function renderOrders(orders, filter) {
+  function renderOrders({ orders, has_more }, filter) {
     field('orders').replaceChildren(...orders.map(order => {
       const id = 'order-' + order.order_id;
       return row(id, [
@@ -246,9 +246,13 @@
         cell(order.courier_id ?? '', '', id + '-courier'),
       ]);
     }));
-    const empty = byId('orders-empty');
-    empty.textContent = filter ? 'No orders match this status.' : 'No orders have been placed today.';
-    empty.hidden = orders.length > 0;
+    const note = byId('orders-note');
+    if (has_more) {
+      note.textContent = `Showing the first ${orders.length} orders. More ${filter ? 'orders match this status' : 'orders are available'}.`;
+    } else if (orders.length === 0) {
+      note.textContent = filter ? 'No orders match this status.' : 'No orders have been placed today.';
+    }
+    note.hidden = !has_more && orders.length > 0;
   }
 
   async function loadDay(credential, filter) {
@@ -268,7 +272,7 @@
       }
       for (const name of ['at', 'accepted', 'delivered', 'value']) field('summary-' + name).textContent = summary[name];
       renderCouriers(fleet.couriers);
-      renderOrders(listed.orders, filter);
+      renderOrders(listed, filter);
       byId('order-filter').value = filter;
       token = credential;
       day.hidden = false;
@@ -283,14 +287,14 @@
   async function filterOrders(event) {
     const filter = event.target.value;
     const signal = startOperation();
-    const empty = byId('orders-empty');
+    const note = byId('orders-note');
     field('orders').replaceChildren();
-    empty.textContent = 'Reading orders…';
-    empty.hidden = false;
+    note.textContent = 'Reading orders…';
+    note.hidden = false;
     setBusy(true);
     try {
       const listed = await readOrders(filter, token, signal);
-      if (!signal.aborted) renderOrders(listed.orders, filter);
+      if (!signal.aborted) renderOrders(listed, filter);
     } catch (error) {
       if (!signal.aborted) showFailure(error);
     } finally {
