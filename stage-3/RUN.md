@@ -17,4 +17,4 @@ Open `http://127.0.0.1:8000/console` and enter the operations token for the seed
 
 Admission considers up to eight waiting orders per courier and 400 across the fleet. A courier with room can still receive a dispatch when the waiting queue is full. The planner tests detailed stop insertions for up to ten nearby couriers and tests appending the stops for other eligible couriers. This bounds the work on large fleets while considering every courier for placement.
 
-Each forecast uses the traffic rate at the leg's departure. Couriers receive new work during their shift and can finish held work after it ends. Scheduled and long-prep orders can wait in the plan until within 1,800 seconds of readiness; eligible work can pass them in the dispatch queue.
+Each forecast uses the traffic rate at the leg's departure. Couriers receive new work during their shift and can finish held work after it ends. The planner normally waits until within 900 seconds of readiness. It can dispatch up to 1,800 seconds early near the end of a shift, and eligible work can pass orders awaiting readiness.

@@ -8,7 +8,8 @@ from typing import NamedTuple
 MAX_QUEUED_PER_COURIER = 8
 MAX_QUEUED_ORDERS = 400
 ROUTE_SEARCH_COURIERS = 10
-EARLY_DISPATCH_SECONDS = 1800
+EARLY_DISPATCH_SECONDS = 900
+MAX_EARLY_DISPATCH_SECONDS = 1800
 
 
 class Order(NamedTuple):
@@ -88,7 +89,12 @@ def _route_projection(at, actor, stops, orders, travel, target=None, prefix=None
 
 
 def _dispatch_time(time, actor, order):
-    return max(time, actor.shift_start, order.ready - EARLY_DISPATCH_SECONDS)
+    earliest = order.ready - EARLY_DISPATCH_SECONDS
+    if actor.shift_end is not None and earliest >= actor.shift_end - 60:
+        # Give a courier a tick before its shift closes when it could finish
+        # the order on time by leaving earlier than the normal window.
+        earliest = max(order.ready - MAX_EARLY_DISPATCH_SECONDS, actor.shift_end - 60)
+    return max(time, actor.shift_start, earliest)
 
 
 def _queue_value(start, actor, travel):
@@ -306,7 +312,7 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
             actor.id: _route_checkpoints(at, actor, order_map, travel)
             for actor in eligible
         }
-        can_dispatch = order.ready - EARLY_DISPATCH_SECONDS <= at
+        can_dispatch = order.ready - MAX_EARLY_DISPATCH_SECONDS <= at
         nearby = sorted(
             (actor for actor in on_shift if actor.route and actor.held < actor.capacity),
             key=lambda actor: (_finish(*projections[actor.id][int(actor.locked)][:2], order, travel), actor.id),
@@ -319,7 +325,8 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
         for actor in eligible:
             checkpoints = projections[actor.id]
             start = checkpoints[-1][:2]
-            if can_dispatch and actor.held < actor.capacity and actor.on_shift(at):
+            if (can_dispatch and actor.held < actor.capacity and actor.on_shift(at)
+                    and _dispatch_time(at, actor, order) == at):
                 option = _best_route(at, actor, order_map, order, checkpoints, travel, actor.id in selected)
                 if option is not None:
                     (gain, arrival, end), route = option
@@ -364,7 +371,7 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
             assign(actor, order, [(order.id, "pickup"), (order.id, "dropoff")])
 
     for actor in on_shift:
-        ready = [order for order in actor.queue if order.ready - EARLY_DISPATCH_SECONDS <= at]
+        ready = [order for order in actor.queue if _dispatch_time(at, actor, order) == at]
         for order in ready[:actor.capacity - actor.held]:
             actor.queue.remove(order)
             checkpoints = _route_checkpoints(at, actor, order_map, travel)
@@ -375,12 +382,14 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
     if available:
         stranded = sorted((order.promise, order.id, owner.id, order)
                           for owner in actors.values() if owner.shift_end is not None and owner.shift_end <= at
-                          for order in owner.queue if order.ready - EARLY_DISPATCH_SECONDS <= at)
+                          for order in owner.queue if order.ready - MAX_EARLY_DISPATCH_SECONDS <= at)
         for _, _, owner_id, order in stranded[:ROUTE_SEARCH_COURIERS]:
             if not available:
                 break
             options = []
             for actor in available:
+                if _dispatch_time(at, actor, order) != at:
+                    continue
                 checkpoints = _route_checkpoints(at, actor, order_map, travel)
                 option = _best_route(at, actor, order_map, order, checkpoints, travel, False)
                 if option is not None:
