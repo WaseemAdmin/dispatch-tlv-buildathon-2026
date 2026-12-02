@@ -3,6 +3,8 @@
 import json
 import re
 import sys
+from functools import lru_cache
+from types import MappingProxyType
 
 import history
 import policy
@@ -482,12 +484,23 @@ def save_route(db, cid, ids, stops, departed_at):
           status, first_id, cid))
 
 
+@lru_cache(maxsize=1024)
 def planner_courier(row):
-    rider = dict(row)
-    rider["order_ids"] = json.loads(rider["order_ids"])
-    rider["route"] = [tuple(stop) for stop in json.loads(rider["route"])]
-    rider["departed_at"] = decoded_time(rider["departed_at"])
-    return rider
+    # The whole SQL projection keys the cache, so restored or reset state
+    # can reuse a parsed route only when every input is identical.
+    cid, x, y, capacity, ids, route, departure = row
+    return MappingProxyType(dict(courier_id=cid, x=x, y=y, capacity=capacity,
+                                 order_ids=tuple(json.loads(ids)), departed_at=decoded_time(departure),
+                                 route=tuple(tuple(stop) for stop in json.loads(route))))
+
+
+@lru_cache(maxsize=2048)
+def planner_order(row):
+    oid, status, rx, ry, dx, dy, price, ready, promise, owner, position = row
+    return MappingProxyType(dict(order_id=oid, status=status, restaurant_x=rx, restaurant_y=ry,
+                                 dropoff_x=dx, dropoff_y=dy, price=price, ready_at=decoded_time(ready),
+                                 promised_by=decoded_time(promise), queue_courier_id=owner,
+                                 queue_position=position))
 
 
 def dispatch(db, at, candidate, reporter):
@@ -495,16 +508,16 @@ def dispatch(db, at, candidate, reporter):
             "SELECT 1 FROM orders WHERE status='placed' LIMIT 1").fetchone():
         if reporter is None or len(json.loads(courier(db, reporter)["order_ids"])) < 2:
             return [], []
-    couriers = [planner_courier(row) for row in db.execute("SELECT * FROM couriers")]
-    active = []
-    for row in db.execute("""
-        SELECT o.*, r.x restaurant_x, r.y restaurant_y FROM orders o JOIN restaurants r
+    cursor = db.cursor()
+    cursor.row_factory = None
+    couriers = [planner_courier(row) for row in cursor.execute("""
+        SELECT courier_id,x,y,capacity,order_ids,route,departed_at FROM couriers
+    """)]
+    active = [planner_order(row) for row in cursor.execute("""
+        SELECT order_id,status,r.x,r.y,dropoff_x,dropoff_y,price,ready_at,promised_by,
+               queue_courier_id,queue_position FROM orders o JOIN restaurants r
         USING(restaurant_id) WHERE status IN ('placed','dispatched','picked_up')
-    """):
-        item = dict(row)
-        for key in TIMES:
-            item[key] = decoded_time(item[key])
-        active.append(item)
+    """)]
     accepted, assignments, positions, routes = policy.plan(at, couriers, active, candidate, reporter)
     if candidate is not None:
         if not accepted:
@@ -538,13 +551,13 @@ def dispatch(db, at, candidate, reporter):
         for cid in dict.fromkeys((*additions, *routes)):
             rider = riders[cid]
             old_route = rider["route"]
-            ids = rider["order_ids"] + additions.get(cid, [])
+            ids = list(rider["order_ids"]) + additions.get(cid, [])
             if cid in routes:
                 stops = routes[cid]
                 replacements.append({"courier_id": cid, "stops": stop_views(stops)})
             else:
-                stops = old_route + [(oid, action) for oid in additions[cid]
-                                     for action in ("pickup", "dropoff")]
+                stops = list(old_route) + [(oid, action) for oid in additions[cid]
+                                           for action in ("pickup", "dropoff")]
             held = {oid: statuses.get(oid, "dispatched") for oid in ids}
             if len(held) != len(ids) or len(ids) > rider["capacity"] or not valid_stops(stops, held):
                 raise RuntimeError("Planner returned an invalid route")
