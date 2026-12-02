@@ -65,9 +65,10 @@ def _insert(start, queue, candidate):
 
     best = None
     earliest = _finish(*start, candidate)
-    for position, dispatch_at in enumerate(times):
+    for position in reversed(range(len(times))):
+        dispatch_at = times[position]
         if dispatch_at > candidate.promise:
-            break
+            continue
         location = start[1] if position == 0 else queue[position - 1].dropoff
         finish = _finish(dispatch_at, location, candidate)
         gain = _value(candidate, finish)
@@ -95,11 +96,11 @@ def _insert(start, queue, candidate):
             location = order.dropoff
         if not feasible:
             continue
-        score = (gain, -finish, -(finish - dispatch_at))
+        score = (gain, -finish, -(finish - dispatch_at), position - len(queue))
         if best is None or score > best[0]:
             best = score, position
-        # Once full price and the earliest arrival are reached, only a shorter
-        # occupation before that arrival can improve the result.
+        # Earlier insertion points move more orders, so a full-price, earliest
+        # arrival with minimum occupation cannot be improved.
         if (gain == candidate.price and finish == earliest
                 and finish - dispatch_at == candidate.delivery_seconds):
             break
@@ -142,8 +143,11 @@ def plan(at, couriers, orders, candidate=None):
         best = None
         for courier_id, start in starts.items():
             insertion = _insert(start, queues[courier_id], order)
-            if insertion is not None and (best is None or insertion[0] > best[0]):
-                best = insertion[0], courier_id, insertion[1]
+            if insertion is not None:
+                score, position = insertion
+                rank = (*score, -len(queues[courier_id]))
+                if best is None or rank > best[0]:
+                    best = rank, courier_id, position
         if best is None:
             return False, [], {}
         _, courier_id, position = best
