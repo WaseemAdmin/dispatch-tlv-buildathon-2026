@@ -8,6 +8,7 @@ from typing import NamedTuple
 MAX_QUEUED_PER_COURIER = 8
 MAX_QUEUED_ORDERS = 400
 ROUTE_SEARCH_COURIERS = 10
+TWO_PICKUP_SEARCH_COURIERS = 3
 EARLY_DISPATCH_SECONDS = 900
 MAX_EARLY_DISPATCH_SECONDS = 1800
 
@@ -19,6 +20,9 @@ class Order(NamedTuple):
     price: int
     ready: int
     promise: int
+    second: tuple[int, int] | None
+    second_ready: int | None
+    ready_for_dispatch: int
 
 
 @dataclass
@@ -33,6 +37,7 @@ class Courier:
     queue: list[Order]
     shift_start: int
     shift_end: int | None
+    offline: bool
 
     def on_shift(self, time):
         return self.shift_start <= time and (self.shift_end is None or time < self.shift_end)
@@ -45,13 +50,39 @@ def _default_travel(origin, destination, departure):
 def _order(row):
     restaurant = (row["restaurant_x"], row["restaurant_y"])
     dropoff = (row["dropoff_x"], row["dropoff_y"])
-    return Order(row["order_id"], restaurant, dropoff, row["price"], row["ready_at"],
-                 row["promised_by"])
+    second_ready = row.get("second_ready_at")
+    second = None if second_ready is None else (row["second_restaurant_x"], row["second_restaurant_y"])
+    ready = row["ready_at"]
+    return Order(row["order_id"], restaurant, dropoff, row["price"], ready,
+                 row["promised_by"], second, second_ready,
+                 ready if second_ready is None else max(ready, second_ready))
 
 
 def _finish(at, location, order, travel):
     pickup = max(order.ready, at + travel(location, order.restaurant, at))
-    return pickup + travel(order.restaurant, order.dropoff, pickup)
+    if order.second is None:
+        return pickup + travel(order.restaurant, order.dropoff, pickup)
+    forward, reverse = _two_pickup_arrivals(at, location, order, travel, pickup)
+    return min(forward, reverse)
+
+
+def _two_pickup_arrivals(at, location, order, travel, pickup):
+    second = max(order.second_ready, pickup + travel(order.restaurant, order.second, pickup))
+    first_second = max(order.second_ready, at + travel(location, order.second, at))
+    first = max(order.ready, first_second + travel(order.second, order.restaurant, first_second))
+    return (second + travel(order.second, order.dropoff, second),
+            first + travel(order.restaurant, order.dropoff, first))
+
+
+def _idle_route(at, location, order, travel):
+    primary = (order.id, "pickup")
+    last = (order.id, "dropoff")
+    if order.second is None:
+        return [primary, last]
+    pickup = max(order.ready, at + travel(location, order.restaurant, at))
+    forward, reverse = _two_pickup_arrivals(at, location, order, travel, pickup)
+    second = (order.id, "second_pickup")
+    return [primary, second, last] if forward <= reverse else [second, primary, last]
 
 
 def _value(order, finish):
@@ -70,18 +101,23 @@ def _route_projection(at, actor, stops, orders, travel, target=None, prefix=None
     arrival = at
     for index, (order_id, action) in enumerate(stops):
         order = orders[order_id]
-        destination = order.restaurant if action == "pickup" else order.dropoff
+        if action == "dropoff":
+            destination = order.dropoff
+        elif action == "pickup":
+            destination = order.restaurant
+        else:
+            destination = order.second
         if index == 0 and locked:
             left = actor.departed_at
             time = max(at, left + travel(location, destination, left))
         else:
             time += travel(location, destination, time)
-        if action == "pickup":
-            time = max(time, order.ready)
-        else:
+        if action == "dropoff":
             score += _value(order, time)
             if order_id == target:
                 arrival = time
+        else:
+            time = max(time, order.ready if action == "pickup" else order.second_ready)
         location = destination
         if checkpoints is not None:
             checkpoints.append((time, location, score))
@@ -89,11 +125,12 @@ def _route_projection(at, actor, stops, orders, travel, target=None, prefix=None
 
 
 def _dispatch_time(time, actor, order):
-    earliest = order.ready - EARLY_DISPATCH_SECONDS
+    ready = order.ready_for_dispatch
+    earliest = ready - EARLY_DISPATCH_SECONDS
     if actor.shift_end is not None and earliest >= actor.shift_end - 60:
         # Give a courier a tick before its shift closes when it could finish
         # the order on time by leaving earlier than the normal window.
-        earliest = max(order.ready - MAX_EARLY_DISPATCH_SECONDS, actor.shift_end - 60)
+        earliest = max(ready - MAX_EARLY_DISPATCH_SECONDS, actor.shift_end - 60)
     return max(time, actor.shift_start, earliest)
 
 
@@ -114,6 +151,24 @@ def _queue_value(start, actor, travel):
 
 def _insertion_suffixes(route, order, first, thorough):
     pickup, dropoff = (order.id, "pickup"), (order.id, "dropoff")
+    if order.second is not None:
+        second = (order.id, "second_pickup")
+        for picks in ((pickup, second), (second, pickup)):
+            if not thorough:
+                yield len(route), [*picks, dropoff]
+                continue
+            for index in range(first, len(route) + 1):
+                for drop in range(index, len(route) + 1):
+                    yield index, [*picks, *route[index:drop], dropoff, *route[drop:]]
+                if index < len(route):
+                    # With interleaved pickups, test dropping off immediately
+                    # after the second pickup and after the existing tail.
+                    tail = route[index + 1:]
+                    interleaved = [picks[0], route[index], picks[1]]
+                    yield index, interleaved + [dropoff] + tail
+                    if tail:
+                        yield index, interleaved + tail + [dropoff]
+        return
     if not thorough:
         yield len(route), [pickup, dropoff]
         return
@@ -170,8 +225,9 @@ def _vacancy_candidates(actors, projections, candidate, travel):
         time, location, _ = projections[actor.id][pickup_after]
         if time <= candidate.promise and actor.on_shift(time) and _dispatch_time(time, actor, candidate) == time:
             vacancies.append((_finish(time, location, candidate, travel), actor.id, pickup_after))
+    search_limit = ROUTE_SEARCH_COURIERS if candidate.second is None else TWO_PICKUP_SEARCH_COURIERS
     return {actor_id: pickup_after
-            for _, actor_id, pickup_after in sorted(vacancies)[:ROUTE_SEARCH_COURIERS]}
+            for _, actor_id, pickup_after in sorted(vacancies)[:search_limit]}
 
 
 def _improve_tail(at, actor, orders, travel):
@@ -185,12 +241,11 @@ def _improve_tail(at, actor, orders, travel):
     best, best_rank = route, rank(route)
     for index, stop in enumerate(route):
         remaining = route[:index] + route[index + 1:]
-        counterpart = (stop[0], "dropoff" if stop[1] == "pickup" else "pickup")
         first, last = 0, len(remaining)
-        if stop[1] == "pickup":
-            last = remaining.index(counterpart)
-        elif counterpart in remaining:
-            first = remaining.index(counterpart) + 1
+        if stop[1] == "dropoff":
+            first = max((i + 1 for i, pair in enumerate(remaining) if pair[0] == stop[0]), default=0)
+        else:
+            last = remaining.index((stop[0], "dropoff"))
         for position in range(first, last + 1):
             if position == index:
                 continue
@@ -274,19 +329,24 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
             courier_id, (row["x"], row["y"]), row["capacity"], len(row["order_ids"]),
             route, row["departed_at"], bool(route) and courier_id != reporting_courier_id, [],
             row.get("shift_start") or 0, row.get("shift_end"),
+            bool(row.get("offline")),
         )
-    on_shift = [actor for actor in actors.values() if actor.on_shift(at)]
+    on_shift = [actor for actor in actors.values() if not actor.offline and actor.on_shift(at)]
     if reporting_courier_id is None and not any(actor.held < actor.capacity for actor in on_shift) and (
         candidate is None or len(placed) >= MAX_QUEUED_ORDERS
     ):
         return candidate is None, [], {}, {}
 
     original_positions = {}
-    for row in sorted(placed, key=lambda order: (order["queue_position"], order["order_id"])):
-        courier_id = row["queue_courier_id"]
+    unplanned = {}
+    for row in sorted(placed, key=lambda order: (order["queue_position"] or 0, order["order_id"])):
+        actor = actors.get(row["queue_courier_id"])
         order_id = row["order_id"]
-        actors[courier_id].queue.append(order_map[order_id])
-        original_positions[order_id] = courier_id, row["queue_position"]
+        if actor is None:
+            unplanned[order_id] = order_map[order_id]
+        else:
+            actor.queue.append(order_map[order_id])
+            original_positions[order_id] = actor.id, row["queue_position"]
 
     dispatches = []
     routes = {}
@@ -307,17 +367,19 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
     if candidate is not None:
         order = _order(candidate)
         order_map[order.id] = order
-        eligible = [actor for actor in actors.values() if actor.shift_end is None or at < actor.shift_end]
+        eligible = [actor for actor in actors.values()
+                    if not actor.offline and (actor.shift_end is None or at < actor.shift_end)]
         projections = {
             actor.id: _route_checkpoints(at, actor, order_map, travel)
             for actor in eligible
         }
-        can_dispatch = order.ready - MAX_EARLY_DISPATCH_SECONDS <= at
+        can_dispatch = order.ready_for_dispatch - MAX_EARLY_DISPATCH_SECONDS <= at
         nearby = sorted(
             (actor for actor in on_shift if actor.route and actor.held < actor.capacity),
             key=lambda actor: (_finish(*projections[actor.id][int(actor.locked)][:2], order, travel), actor.id),
         ) if can_dispatch else []
-        selected = {actor.id for actor in nearby[:ROUTE_SEARCH_COURIERS]}
+        search_limit = ROUTE_SEARCH_COURIERS if order.second is None else TWO_PICKUP_SEARCH_COURIERS
+        selected = {actor.id for actor in nearby[:search_limit]}
         queue_has_room = len(placed) < MAX_QUEUED_ORDERS
         vacancies = (_vacancy_candidates(eligible, projections, order, travel)
                      if queue_has_room else {})
@@ -358,17 +420,26 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
         else:
             assign(actor, order, route)
 
+    def remove_waiting(owner_id, order):
+        if owner_id is None:
+            del unplanned[order.id]
+        else:
+            actors[owner_id].queue.remove(order)
+
     idle = {actor.id: actor for actor in on_shift if not actor.held}
     if idle and placed:
-        overdue = sorted((order.promise, order.id, actor.id, order)
-                         for actor in actors.values() for order in actor.queue if order.promise < at)
+        overdue = [(order.promise, order.id, actor.id, order)
+                   for actor in actors.values() for order in actor.queue if order.promise < at]
+        overdue.extend((order.promise, order.id, None, order)
+                       for order in unplanned.values() if order.promise < at)
+        overdue.sort()
         for _, _, owner_id, order in overdue:
             if not idle:
                 break
             actor = min(idle.values(), key=lambda rider: (_finish(at, rider.location, order, travel), rider.id))
             del idle[actor.id]
-            actors[owner_id].queue.remove(order)
-            assign(actor, order, [(order.id, "pickup"), (order.id, "dropoff")])
+            remove_waiting(owner_id, order)
+            assign(actor, order, _idle_route(at, actor.location, order, travel))
 
     for actor in on_shift:
         ready = [order for order in actor.queue if _dispatch_time(at, actor, order) == at]
@@ -380,9 +451,12 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
 
     available = [actor for actor in on_shift if actor.held < actor.capacity]
     if available:
-        stranded = sorted((order.promise, order.id, owner.id, order)
-                          for owner in actors.values() if owner.shift_end is not None and owner.shift_end <= at
-                          for order in owner.queue if order.ready - MAX_EARLY_DISPATCH_SECONDS <= at)
+        stranded = [(order.promise, order.id, owner.id, order) for owner in actors.values()
+                    if owner.offline or (owner.shift_end is not None and owner.shift_end <= at)
+                    for order in owner.queue if order.ready_for_dispatch - MAX_EARLY_DISPATCH_SECONDS <= at]
+        stranded.extend((order.promise, order.id, None, order) for order in unplanned.values()
+                        if order.ready_for_dispatch - MAX_EARLY_DISPATCH_SECONDS <= at)
+        stranded.sort()
         for _, _, owner_id, order in stranded[:ROUTE_SEARCH_COURIERS]:
             if not available:
                 break
@@ -392,11 +466,11 @@ def plan(at, couriers, orders, candidate=None, reporting_courier_id=None, *, tra
                     continue
                 checkpoints = _route_checkpoints(at, actor, order_map, travel)
                 option = _best_route(at, actor, order_map, order, checkpoints, travel, False)
-                if option is not None:
+                if option is not None and option[0][0] > 0:
                     options.append((option[0], actor, option[1]))
             if options:
                 _, actor, route = max(options, key=lambda option: option[0])
-                actors[owner_id].queue.remove(order)
+                remove_waiting(owner_id, order)
                 assign(actor, order, route)
                 if actor.held == actor.capacity:
                     available.remove(actor)

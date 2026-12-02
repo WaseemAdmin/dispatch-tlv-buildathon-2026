@@ -48,7 +48,7 @@
   .error { background: #fff3f1; color: #8b3027; border: 1px solid #edc3bc; border-radius: 10px; }
   #day { margin-top: 26px; }
   h2 { font-size: 1.15rem; letter-spacing: -.025em; }
-  .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+  .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
   .metric { padding: 16px 18px 18px; min-width: 0; }
   .metric dt { color: var(--muted); font-size: .82rem; font-weight: 640; }
   .metric dd { font-weight: 730; font-size: clamp(1.3rem, 2.4vw, 2.15rem); letter-spacing: -.055em; margin-top: 6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -70,6 +70,8 @@
   .status[data-status="to_pickup"], .status[data-status="dispatched"] { color: #265273; background: #e4f0fb; }
   .status[data-status="to_dropoff"], .status[data-status="picked_up"] { color: #704713; background: #fff0d6; }
   .status[data-status="delivered"] { color: #23574b; background: #dcf2eb; }
+  .status[data-status="cancelled"] { color: #8b3027; background: #fff0ed; }
+  .offline-label { display: block; color: var(--muted); font-size: .72rem; font-weight: 600; margin-top: 4px; }
   .empty { border-top: 1px solid var(--line); padding: 18px; color: var(--muted); font-size: .88rem; }
   @media (max-width: 1050px) { .workspace { grid-template-columns: 1fr; } }
   @media (max-width: 620px) {
@@ -77,6 +79,7 @@
     .masthead { min-height: 68px; }
     main { padding-top: 18px; }
     .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .metric:last-child { grid-column: 1 / -1; }
     .metric, .access { padding: 13px; }
     .panel-head { min-height: 62px; padding: 13px; }
     .fleet .row { grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(32px, .45fr) minmax(0, 1.25fr); }
@@ -112,6 +115,7 @@
       <div class="panel metric"><dt>Day time (seconds)</dt><dd data-testid="summary-at"></dd></div>
       <div class="panel metric"><dt>Accepted orders</dt><dd data-testid="summary-accepted"></dd></div>
       <div class="panel metric"><dt>Delivered orders</dt><dd data-testid="summary-delivered"></dd></div>
+      <div class="panel metric"><dt>Cancelled orders</dt><dd data-testid="summary-cancelled"></dd></div>
       <div class="panel metric"><dt>Delivery value (agorot)</dt><dd data-testid="summary-value"></dd></div>
     </dl>
     <div class="workspace">
@@ -132,6 +136,7 @@
               <option value="dispatched">Dispatched</option>
               <option value="picked_up">Picked up</option>
               <option value="delivered">Delivered</option>
+              <option value="cancelled">Cancelled</option>
             </select>
           </div>
         </div>
@@ -231,8 +236,15 @@
   function renderCouriers(couriers) {
     field('couriers').replaceChildren(...couriers.map(courier => {
       const id = 'courier-' + courier.courier_id;
+      const name = cell(courier.courier_id, 'identity');
+      if (courier.offline) {
+        const label = document.createElement('span');
+        label.className = 'offline-label';
+        label.textContent = 'Offline';
+        name.append(label);
+      }
       return row(id, [
-        cell(courier.courier_id, 'identity'),
+        name,
         cell(courier.status, '', id + '-status', true),
         cell(courier.order_ids.length + '/' + courier.capacity, '', id + '-load'),
         cell(courier.shift ? courier.shift.start + '-' + courier.shift.end : '', 'shift', id + '-shift'),
@@ -276,7 +288,7 @@
         day.append(byId('dashboard').content.cloneNode(true));
         byId('order-filter').addEventListener('change', filterOrders);
       }
-      for (const name of ['at', 'accepted', 'delivered', 'value']) field('summary-' + name).textContent = summary[name];
+      for (const name of ['at', 'accepted', 'delivered', 'cancelled', 'value']) field('summary-' + name).textContent = summary[name];
       renderCouriers(fleet.couriers);
       renderOrders(listed, filter);
       byId('order-filter').value = filter;
