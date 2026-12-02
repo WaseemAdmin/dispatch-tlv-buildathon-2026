@@ -25,3 +25,8 @@ The freeze rule had a real cost. Earlier stages overwrote a courier's original l
 The first coordinator clock reading was 13:16:37 on 2 December 2026, UTC+02:00. The four Git freeze tags were created at 13:55:08, 14:53:54, 15:15:30 and 15:48:20 on that clock. Requirements, implementation, independent reviews, repairs and freezes took 2 hours, 31 minutes and 43 seconds. Final clean-checkout verification followed.
 
 The coordinator and backend seats used GPT-6.2 Astra. The frontend and QA seats used GPT-6.2 Sol. Each seat supplied a provider-session usage snapshot. The repository's `usage.json` combines the counts by model and records the first and last included provider timestamps. A snapshot taken while a seat is active excludes later work by that seat. The organizer's price table has no rate for either model, so the measured cost is reported in tokens.
+
+| Model | Sessions | Uncached input | Cache reads | Cache writes | Output |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.2 Astra | 2 | 493,044 | 68,262,784 | 0 | 144,207 |
+| GPT-6.2 Sol | 2 | 1,100,867 | 147,801,216 | 0 | 344,204 |
