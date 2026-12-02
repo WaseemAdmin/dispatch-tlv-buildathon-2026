@@ -24,8 +24,10 @@ def attach(db, views):
     markers = ",".join("?" for _ in ids)
     held = {
         row["order_id"]: row for row in db.execute(f"""
-            SELECT o.order_id, o.ready_at, r.x, r.y, o.dropoff_x, o.dropoff_y
+            SELECT o.order_id, o.ready_at, r.x, r.y, o.dropoff_x, o.dropoff_y,
+                   o.second_ready_at, s.x AS second_x, s.y AS second_y
             FROM orders AS o JOIN restaurants AS r USING(restaurant_id)
+            LEFT JOIN restaurants AS s ON s.restaurant_id=o.second_restaurant_id
             WHERE o.courier_id IN ({markers}) AND o.status IN ('dispatched','picked_up')
         """, ids)
     }
@@ -37,11 +39,16 @@ def attach(db, views):
         when = domain.decoded_time(courier["departed_at"])
         for oid, action in json.loads(courier["route"]):
             order = held[oid]
-            pickup = action == "pickup"
-            destination = (order["x"], order["y"]) if pickup else (order["dropoff_x"], order["dropoff_y"])
+            ready = None
+            if action == "pickup":
+                destination, ready = (order["x"], order["y"]), order["ready_at"]
+            elif action == "second_pickup":
+                destination, ready = (order["second_x"], order["second_y"]), order["second_ready_at"]
+            else:
+                destination = order["dropoff_x"], order["dropoff_y"]
             when = max(latest, when + traffic.travel(location, destination, when))
-            if pickup:
-                when = max(when, domain.decoded_time(order["ready_at"]))
+            if ready is not None:
+                when = max(when, domain.decoded_time(ready))
             elif oid in requested:
                 requested[oid]["eta"] = when
             location = destination
