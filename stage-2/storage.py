@@ -6,8 +6,10 @@ import json
 import sqlite3
 import zlib
 
+import upgrade
 
-FORMAT = "dispatch.rows.v1"
+
+FORMAT = "dispatch.rows.v2"
 
 
 class InvalidSnapshot(ValueError):
@@ -46,22 +48,27 @@ def import_state(db, document):
     try:
         if type(document) is not dict or set(document) != {"format", "sha256", "data"}:
             raise InvalidSnapshot()
-        if document["format"] != FORMAT or type(document["data"]) is not str:
+        version = document["format"]
+        if version not in (FORMAT, "dispatch.rows.v1") or type(document["data"]) is not str:
             raise InvalidSnapshot()
         packed = base64.b64decode(document["data"], validate=True)
         if hashlib.sha256(packed).hexdigest() != document["sha256"]:
             raise InvalidSnapshot()
         tables = json.loads(zlib.decompress(packed))
         names = _tables(db)
-        if type(tables) is not dict or set(tables) != set(names):
+        legacy = version == "dispatch.rows.v1"
+        columns_by_table = upgrade.V1_COLUMNS if legacy else {
+            name: [row[1] for row in db.execute("PRAGMA table_info(" + _quote(name) + ")")]
+            for name in names
+        }
+        if type(tables) is not dict or set(tables) != set(columns_by_table):
             raise InvalidSnapshot()
         db.execute("PRAGMA defer_foreign_keys=ON")
         for table in reversed(names):
             db.execute("DELETE FROM " + _quote(table))
-        for table in names:
+        for table, columns in columns_by_table.items():
             contents = tables[table]
             quoted = _quote(table)
-            columns = [row[1] for row in db.execute("PRAGMA table_info(" + quoted + ")")]
             if type(contents) is not dict or set(contents) != {"columns", "rows"}:
                 raise InvalidSnapshot()
             rows = contents["rows"]
@@ -70,7 +77,10 @@ def import_state(db, document):
             if any(type(row) is not list or len(row) != len(columns) for row in rows):
                 raise InvalidSnapshot()
             params = ",".join("?" for _ in columns)
-            db.executemany("INSERT INTO " + quoted + " VALUES (" + params + ")", rows)
+            fields = ",".join(map(_quote, columns))
+            db.executemany("INSERT INTO " + quoted + " (" + fields + ") VALUES (" + params + ")", rows)
+        if legacy:
+            upgrade.from_stage_one(db)
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise InvalidSnapshot()
     except (ValueError, TypeError, KeyError, UnicodeError, OverflowError,
