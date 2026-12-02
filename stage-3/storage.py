@@ -9,7 +9,8 @@ import zlib
 import upgrade
 
 
-FORMAT = "dispatch.rows.v2"
+FORMAT = "dispatch.rows.v3"
+OLDER_SCHEMAS = {"dispatch.rows.v1": upgrade.V1_COLUMNS, "dispatch.rows.v2": upgrade.V2_COLUMNS}
 
 
 class InvalidSnapshot(ValueError):
@@ -49,15 +50,14 @@ def import_state(db, document):
         if type(document) is not dict or set(document) != {"format", "sha256", "data"}:
             raise InvalidSnapshot()
         version = document["format"]
-        if version not in (FORMAT, "dispatch.rows.v1") or type(document["data"]) is not str:
+        if version not in (FORMAT, *OLDER_SCHEMAS) or type(document["data"]) is not str:
             raise InvalidSnapshot()
         packed = base64.b64decode(document["data"], validate=True)
         if hashlib.sha256(packed).hexdigest() != document["sha256"]:
             raise InvalidSnapshot()
         tables = json.loads(zlib.decompress(packed))
         names = _tables(db)
-        legacy = version == "dispatch.rows.v1"
-        columns_by_table = upgrade.V1_COLUMNS if legacy else {
+        columns_by_table = OLDER_SCHEMAS[version] if version != FORMAT else {
             name: [row[1] for row in db.execute("PRAGMA table_info(" + _quote(name) + ")")]
             for name in names
         }
@@ -79,8 +79,10 @@ def import_state(db, document):
             params = ",".join("?" for _ in columns)
             fields = ",".join(map(_quote, columns))
             db.executemany("INSERT INTO " + quoted + " (" + fields + ") VALUES (" + params + ")", rows)
-        if legacy:
+        if version == "dispatch.rows.v1":
             upgrade.from_stage_one(db)
+        if version != FORMAT:
+            upgrade.from_stage_two(db)
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise InvalidSnapshot()
     except (ValueError, TypeError, KeyError, UnicodeError, OverflowError,

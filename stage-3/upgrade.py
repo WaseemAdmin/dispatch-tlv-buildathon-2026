@@ -1,4 +1,4 @@
-"""Restore the frozen Stage 1 row format without rewriting completed responses."""
+"""Restore earlier row formats without rewriting completed responses."""
 
 import json
 
@@ -17,6 +17,26 @@ V1_COLUMNS = {
     "ledger": "seq order_id courier_id restaurant_id price restaurant courier platform value".split(),
     "responses": "token key path body status payload".split(),
 }
+
+V2_COLUMNS = {
+    **V1_COLUMNS,
+    "couriers": V1_COLUMNS["couriers"] + ["capacity", "order_ids", "route", "departed_at"],
+    "orders": V1_COLUMNS["orders"] + ["pay"],
+}
+
+
+def from_stage_two(db):
+    # Older stages required globally nondecreasing report times. The last report
+    # for each courier is therefore the latest pickup or delivery among its jobs.
+    db.execute("""
+        WITH reports AS MATERIALIZED (
+            SELECT courier_id, max(coalesce(delivered_at,picked_up_at)) AS last_at
+            FROM orders WHERE picked_up_at IS NOT NULL GROUP BY courier_id
+        )
+        UPDATE couriers SET last_report_at=(
+            SELECT last_at FROM reports WHERE reports.courier_id=couriers.courier_id
+        )
+    """)
 
 
 def from_stage_one(db):
