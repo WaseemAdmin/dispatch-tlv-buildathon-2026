@@ -6,8 +6,10 @@ import sys
 from functools import lru_cache
 from types import MappingProxyType
 
+import estimates
 import history
 import policy
+import travel
 
 
 TABLES = ("meta", "restaurants", "couriers", "customers", "principals",
@@ -49,7 +51,8 @@ def initialize(db):
     sys.set_int_max_str_digits(0)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS meta (
-            singleton INTEGER PRIMARY KEY, at TEXT NOT NULL, accepted INTEGER NOT NULL
+            singleton INTEGER PRIMARY KEY, at TEXT NOT NULL, accepted INTEGER NOT NULL,
+            traffic TEXT NOT NULL DEFAULT '[{"from":0,"seconds_per_block":20}]'
         );
         CREATE TABLE IF NOT EXISTS restaurants (
             restaurant_id TEXT PRIMARY KEY, x INTEGER, y INTEGER, prep_seconds TEXT
@@ -58,7 +61,7 @@ def initialize(db):
             courier_id TEXT PRIMARY KEY, x INTEGER, y INTEGER, status TEXT,
             order_id TEXT, delivered_count INTEGER, capacity INTEGER NOT NULL DEFAULT 1,
             order_ids TEXT NOT NULL DEFAULT '[]', route TEXT NOT NULL DEFAULT '[]',
-            departed_at TEXT DEFAULT NULL
+            departed_at TEXT DEFAULT NULL, shift_start TEXT, shift_end TEXT, last_report_at TEXT
         );
         CREATE TABLE IF NOT EXISTS customers (customer_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS principals (token TEXT PRIMARY KEY, role TEXT, actor TEXT);
@@ -67,11 +70,14 @@ def initialize(db):
             dropoff_x INTEGER, dropoff_y INTEGER, price INTEGER, status TEXT,
             placed_at TEXT, ready_at TEXT, promised_by TEXT, courier_id TEXT,
             dispatched_at TEXT, picked_up_at TEXT, delivered_at TEXT,
-            queue_courier_id TEXT, queue_position INTEGER, pay INTEGER NOT NULL DEFAULT 0
+            queue_courier_id TEXT, queue_position INTEGER, pay INTEGER NOT NULL DEFAULT 0,
+            scheduled_for TEXT
         );
         CREATE INDEX IF NOT EXISTS order_listing ON orders(placed_at, order_id);
         CREATE INDEX IF NOT EXISTS status_listing ON orders(status, placed_at, order_id);
         CREATE INDEX IF NOT EXISTS onboard ON orders(courier_id) WHERE status='picked_up';
+        CREATE INDEX IF NOT EXISTS held_by_courier ON orders(courier_id)
+            WHERE status IN ('dispatched','picked_up');
         CREATE INDEX IF NOT EXISTS pending_deadlines ON orders(promised_by)
             WHERE status != 'delivered';
         CREATE TABLE IF NOT EXISTS ledger (
@@ -84,11 +90,11 @@ def initialize(db):
             PRIMARY KEY (token, key)
         ) WITHOUT ROWID;
     """)
-    db.execute("INSERT OR IGNORE INTO meta VALUES(1, ?, 0)", (encoded_time(0),))
+    db.execute("INSERT OR IGNORE INTO meta(singleton,at,accepted) VALUES(1, ?, 0)", (encoded_time(0),))
 
 
-def fields(value, *names):
-    if type(value) is not dict or value.keys() != set(names):
+def fields(value, *names, optional=()):
+    if type(value) is not dict or not set(names) <= value.keys() <= set(names).union(optional):
         invalid("Expected an object with fields " + ", ".join(names))
 
 
@@ -113,8 +119,23 @@ def point(value):
     return integer(value["x"], 0, 399), integer(value["y"], 0, 399)
 
 
+def validate_traffic(entries):
+    if type(entries) is not list or not entries:
+        invalid("Traffic must contain at least one rate")
+    previous = -1
+    for entry in entries:
+        fields(entry, "from", "seconds_per_block")
+        start = integer(entry["from"], previous + 1)
+        if previous == -1 and start != 0:
+            invalid("Traffic must start at zero")
+        integer(entry["seconds_per_block"], 5, 120)
+        previous = start
+
+
 def reset(db, body):
-    fields(body, "restaurants", "couriers", "customers", "ops_token")
+    fields(body, "restaurants", "couriers", "customers", "ops_token", optional=("traffic",))
+    traffic = body.get("traffic", [{"from": 0, "seconds_per_block": 20}])
+    validate_traffic(traffic)
     entities = set()
     tokens = set()
     restaurants, couriers, customers, principals = [], [], [], []
@@ -136,8 +157,7 @@ def reset(db, body):
             invalid("Expected a list for " + collection)
         for item in body[collection]:
             id_field = role + "_id"
-            optional = ("capacity",) if role == "courier" and isinstance(item, dict) and "capacity" in item else ()
-            fields(item, id_field, *extra, *optional)
+            fields(item, id_field, *extra, optional=("capacity", "shift") if role == "courier" else ())
             actor = unique(item[id_field], entities)
             if role != "restaurant":
                 principals.append((unique(item["token"], tokens), role, actor))
@@ -146,16 +166,24 @@ def reset(db, body):
                                     str(integer(item["prep_seconds"], 0))))
             elif role == "courier":
                 capacity = integer(item.get("capacity", 1), 1, 4)
-                couriers.append((actor, *point(item["location"]), "idle", None, 0, capacity))
+                start = end = None
+                if "shift" in item:
+                    shift = item["shift"]
+                    fields(shift, "start", "end")
+                    first = integer(shift["start"], 0)
+                    start = encoded_time(first)
+                    end = encoded_time(integer(shift["end"], first + 1))
+                couriers.append((actor, *point(item["location"]), "idle", None, 0, capacity, start, end))
             else:
                 customers.append((actor,))
 
     for table in reversed(TABLES):
         db.execute("DELETE FROM " + table)
-    db.execute("INSERT INTO meta VALUES(1, ?, 0)", (encoded_time(0),))
+    db.execute("INSERT INTO meta(singleton,at,accepted,traffic) VALUES(1, ?, 0, ?)",
+               (encoded_time(0), json.dumps(traffic, separators=(",", ":"))))
     db.executemany("INSERT INTO restaurants VALUES(?,?,?,?)", restaurants)
-    db.executemany("""INSERT INTO couriers(courier_id,x,y,status,order_id,delivered_count,capacity)
-                      VALUES(?,?,?,?,?,?,?)""", couriers)
+    db.executemany("""INSERT INTO couriers(courier_id,x,y,status,order_id,delivered_count,capacity,
+                                          shift_start,shift_end) VALUES(?,?,?,?,?,?,?,?,?)""", couriers)
     db.executemany("INSERT INTO customers VALUES(?)", customers)
     db.executemany("INSERT INTO principals VALUES(?,?,?)", principals)
 
@@ -164,6 +192,8 @@ def order_view(row):
     result = {key: row[key] for key in ("order_id", "customer_id", "restaurant_id",
                                         "price", "status", "courier_id")}
     result["dropoff"] = {"x": row["dropoff_x"], "y": row["dropoff_y"]}
+    result["scheduled_for"] = decoded_time(row["scheduled_for"])
+    result["eta"] = None
     result.update((key, decoded_time(row[key])) for key in TIMES)
     return result
 
@@ -190,6 +220,8 @@ def _validate_rows(db):
     metas = db.execute("SELECT * FROM meta").fetchall()
     require(len(metas) == 1 and metas[0]["singleton"] == 1)
     at, count = timestamp(metas[0]["at"]), integer(metas[0]["accepted"], 0)
+    validate_traffic(json.loads(metas[0]["traffic"]))
+    traffic = travel.from_json(metas[0]["traffic"])
     restaurants = {r["restaurant_id"]: r for r in db.execute("SELECT * FROM restaurants")}
     riders = {r["courier_id"]: r for r in db.execute("SELECT * FROM couriers")}
     customers = {r[0] for r in db.execute("SELECT customer_id FROM customers")}
@@ -212,7 +244,7 @@ def _validate_rows(db):
     require(len(orders) == count)
     ledgers = {r["order_id"]: r for r in db.execute("SELECT * FROM ledger")}
     delivered = {c: 0 for c in riders}
-    carrying, queues = {}, {}
+    carrying, queues, latest_reports = {}, {}, {}
     for seq in range(1, count + 1):
         oid = f"o{seq:08}"
         row = orders[oid]
@@ -222,8 +254,13 @@ def _validate_rows(db):
         x, y = integer(row["dropoff_x"], 0, 399), integer(row["dropoff_y"], 0, 399)
         blocks = abs(site["x"] - x) + abs(site["y"] - y)
         placed, ready, promise = (timestamp(row[k]) for k in TIMES[:3])
-        require(placed <= at and ready == placed + int(site["prep_seconds"])
-                and promise == ready + 20 * blocks + 900)
+        earliest = placed + int(site["prep_seconds"])
+        schedule = row["scheduled_for"]
+        if schedule is None:
+            require(ready == earliest)
+        else:
+            require(earliest <= timestamp(schedule) == ready)
+        require(placed <= at and promise == ready + traffic.rate(ready) * blocks + 900)
         level = STATUSES.index(row["status"])
         pay = integer(row["pay"], 0)
         require(level >= 2 or pay == 0)
@@ -242,6 +279,11 @@ def _validate_rows(db):
             queues.setdefault(owner, []).append(integer(row["queue_position"], 0))
         else:
             require(cid in riders and row["queue_courier_id"] is None and row["queue_position"] is None)
+            shift = riders[cid]
+            if shift["shift_start"] is not None:
+                require(shift["shift_start"] <= row["dispatched_at"] < shift["shift_end"])
+        if level >= 2:
+            latest_reports[cid] = max(latest_reports.get(cid, ""), row["delivered_at"] or row["picked_up_at"])
         if level in (1, 2):
             carrying.setdefault(cid, {})[oid] = row["status"]
         if level == 3:
@@ -258,6 +300,10 @@ def _validate_rows(db):
         integer(rider["x"], 0, 399)
         integer(rider["y"], 0, 399)
         capacity = integer(rider["capacity"], 1, 4)
+        require((rider["shift_start"] is None) == (rider["shift_end"] is None))
+        if rider["shift_start"] is not None:
+            require(timestamp(rider["shift_start"]) < timestamp(rider["shift_end"]))
+        require(rider["last_report_at"] == latest_reports.get(cid))
         ids, route = json.loads(rider["order_ids"]), json.loads(rider["route"])
         held = carrying.get(cid, {})
         require(type(ids) is list and set(ids) == set(held) and len(held) == len(ids) <= capacity)
@@ -269,11 +315,8 @@ def _validate_rows(db):
         if route:
             require(timestamp(rider["departed_at"]) <= at)
         require(rider["delivered_count"] == delivered[cid])
-    last_time = 0
-    for pos, entry in enumerate(db.execute("SELECT seq, order_id FROM ledger ORDER BY seq"), start=1):
-        when = decoded_time(orders[entry["order_id"]]["delivered_at"])
-        require(entry["seq"] == pos and when >= last_time)
-        last_time = when
+    for pos, entry in enumerate(db.execute("SELECT seq FROM ledger ORDER BY seq"), start=1):
+        require(entry["seq"] == pos)
     for entry in db.execute("SELECT * FROM responses"):
         require(entry["token"] in tokens and len(string(entry["key"])) <= 200)
         body, payload = json.loads(entry["body"]), json.loads(entry["payload"])
@@ -312,6 +355,8 @@ def courier_view(row):
     result["location"] = {"x": row["x"], "y": row["y"]}
     result["order_ids"] = json.loads(row["order_ids"])
     result["route"] = stop_views(json.loads(row["route"]))
+    result["shift"] = (None if row["shift_start"] is None else
+                       {"start": decoded_time(row["shift_start"]), "end": decoded_time(row["shift_end"])})
     return result
 
 
@@ -410,6 +455,7 @@ def page(db, action, query):
                       (*bindings, limit + 1)).fetchall()
     if action == "orders":
         result = {"orders": [order_view(row) for row in rows[:limit]]}
+        estimates.attach(db, result["orders"])
     else:
         result = {"entries": [{k: row[k] for k in ("order_id", "courier_id", "restaurant_id",
                                                     "price", "restaurant", "courier", "platform")}
@@ -441,7 +487,7 @@ def validate_change(db, action, key, body):
     if len(key) > 200:
         invalid("Idempotency key is too long")
     if action == "orders":
-        fields(body, "restaurant_id", "dropoff", "price", "at")
+        fields(body, "restaurant_id", "dropoff", "price", "at", optional=("scheduled_for",))
         restaurant_id = string(body["restaurant_id"])
         restaurant = db.execute("SELECT * FROM restaurants WHERE restaurant_id=?",
                                 (restaurant_id,)).fetchone()
@@ -459,17 +505,20 @@ def validate_change(db, action, key, body):
         fields(body, "at")
         restaurant = None
     integer(body["at"], 0)
+    if action == "orders" and "scheduled_for" in body:
+        integer(body["scheduled_for"], body["at"] + int(restaurant["prep_seconds"]))
     return restaurant
 
 
-def make_candidate(meta, body, restaurant, customer_id):
+def make_candidate(meta, body, restaurant, customer_id, traffic):
     x, y = body["dropoff"]["x"], body["dropoff"]["y"]
     blocks = abs(restaurant["x"] - x) + abs(restaurant["y"] - y)
-    ready = body["at"] + int(restaurant["prep_seconds"])
+    ready = body.get("scheduled_for", body["at"] + int(restaurant["prep_seconds"]))
     return dict(order_id=f"o{meta['accepted'] + 1:08}", customer_id=customer_id,
                 restaurant_id=restaurant["restaurant_id"], price=body["price"],
                 status="placed", placed_at=body["at"], ready_at=ready,
-                promised_by=ready + blocks * 20 + 900, dropoff_x=x, dropoff_y=y,
+                promised_by=ready + blocks * traffic.rate(ready) + 900, dropoff_x=x, dropoff_y=y,
+                scheduled_for=body.get("scheduled_for"),
                 restaurant_x=restaurant["x"], restaurant_y=restaurant["y"], courier_id=None,
                 dispatched_at=None, picked_up_at=None, delivered_at=None,
                 queue_position=None, queue_courier_id=None)
@@ -488,9 +537,10 @@ def save_route(db, cid, ids, stops, departed_at):
 def planner_courier(row):
     # The whole SQL projection keys the cache, so restored or reset state
     # can reuse a parsed route only when every input is identical.
-    cid, x, y, capacity, ids, route, departure = row
+    cid, x, y, capacity, ids, route, departure, start, end = row
     return MappingProxyType(dict(courier_id=cid, x=x, y=y, capacity=capacity,
                                  order_ids=tuple(json.loads(ids)), departed_at=decoded_time(departure),
+                                 shift_start=decoded_time(start), shift_end=decoded_time(end),
                                  route=tuple(tuple(stop) for stop in json.loads(route))))
 
 
@@ -503,7 +553,7 @@ def planner_order(row):
                                  queue_position=position))
 
 
-def dispatch(db, at, candidate, reporter):
+def dispatch(db, at, candidate, reporter, traffic):
     if candidate is None and not db.execute(
             "SELECT 1 FROM orders WHERE status='placed' LIMIT 1").fetchone():
         if reporter is None or len(json.loads(courier(db, reporter)["order_ids"])) < 2:
@@ -511,25 +561,28 @@ def dispatch(db, at, candidate, reporter):
     cursor = db.cursor()
     cursor.row_factory = None
     couriers = [planner_courier(row) for row in cursor.execute("""
-        SELECT courier_id,x,y,capacity,order_ids,route,departed_at FROM couriers
+        SELECT courier_id,x,y,capacity,order_ids,route,departed_at,shift_start,shift_end FROM couriers
     """)]
     active = [planner_order(row) for row in cursor.execute("""
         SELECT order_id,status,r.x,r.y,dropoff_x,dropoff_y,price,ready_at,promised_by,
                queue_courier_id,queue_position FROM orders o JOIN restaurants r
         USING(restaurant_id) WHERE status IN ('placed','dispatched','picked_up')
     """)]
-    accepted, assignments, positions, routes = policy.plan(at, couriers, active, candidate, reporter)
+    accepted, assignments, positions, routes = policy.plan(at, couriers, active, candidate, reporter,
+                                                          traffic=traffic)
     if candidate is not None:
         if not accepted:
             raise Error(409, "no_capacity", "Cannot deliver this order")
         values = dict(candidate)
+        if values["scheduled_for"] is not None:
+            values["scheduled_for"] = encoded_time(values["scheduled_for"])
         for key in ("ready_at", "promised_by", "placed_at"):
             values[key] = encoded_time(values[key])
         db.execute("""
             INSERT INTO orders(order_id,customer_id,restaurant_id,price,status,placed_at,
-                               ready_at,promised_by,dropoff_x,dropoff_y)
+                               ready_at,promised_by,dropoff_x,dropoff_y,scheduled_for)
             VALUES(:order_id,:customer_id,:restaurant_id,:price,:status,:placed_at,
-                   :ready_at,:promised_by,:dropoff_x,:dropoff_y)
+                   :ready_at,:promised_by,:dropoff_x,:dropoff_y,:scheduled_for)
         """, values)
         db.execute("UPDATE meta SET accepted=accepted+1")
     db.executemany("UPDATE orders SET queue_courier_id=?, queue_position=? WHERE order_id=?",
@@ -550,6 +603,9 @@ def dispatch(db, at, candidate, reporter):
         statuses = {row["order_id"]: row["status"] for row in active}
         for cid in dict.fromkeys((*additions, *routes)):
             rider = riders[cid]
+            if (cid in additions and rider["shift_start"] is not None
+                    and not rider["shift_start"] <= at < rider["shift_end"]):
+                raise RuntimeError("Planner dispatched to an off-shift courier")
             old_route = rider["route"]
             ids = list(rider["order_ids"]) + additions.get(cid, [])
             if cid in routes:
@@ -580,15 +636,20 @@ def settlement(price, pay, late):
     return restaurant, courier_pay, price - restaurant - courier_pay, value
 
 
-def record_report(db, body, rider):
+def record_report(db, body, rider, effective_at):
     oid, at, pickup = body["order_id"], body["at"], body["event"] == "picked_up"
     cid = rider["courier_id"]
+    event_time = encoded_time(at)
+    if rider["last_report_at"] is not None and event_time < rider["last_report_at"]:
+        raise Error(409, "stale_time", "Time precedes the courier's last accepted report")
+    current = order(db, oid)
+    if pickup and current is not None and current["dispatched_at"] is not None and event_time < current["dispatched_at"]:
+        raise Error(409, "stale_time", "Pickup precedes dispatch")
     ids, route = json.loads(rider["order_ids"]), json.loads(rider["route"])
     if oid not in ids:
         raise Error(409, "wrong_order", "Order is not held by this courier")
     if route[0] != [oid, "pickup" if pickup else "dropoff"]:
         raise Error(409, "wrong_state", "Report does not match the first stop")
-    current = order(db, oid)
     restaurant_id = current["restaurant_id"]
     site = db.execute("SELECT * FROM restaurants WHERE restaurant_id=?", (restaurant_id,)).fetchone()
     if pickup:
@@ -618,9 +679,9 @@ def record_report(db, body, rider):
         db.execute("UPDATE orders SET status='delivered', delivered_at=? WHERE order_id=?",
                    (encoded_time(at), oid))
         ids.remove(oid)
-    db.execute("UPDATE couriers SET x=?, y=?, delivered_count=delivered_count+? WHERE courier_id=?",
-               (x, y, int(not pickup), cid))
-    save_route(db, cid, ids, route[1:], at)
+    db.execute("""UPDATE couriers SET x=?, y=?, delivered_count=delivered_count+?, last_report_at=?
+                  WHERE courier_id=?""", (x, y, int(not pickup), event_time, cid))
+    save_route(db, cid, ids, route[1:], effective_at)
 
 
 def request(db, method, path, query, authorization, key, body):
@@ -635,7 +696,9 @@ def request(db, method, path, query, authorization, key, body):
         if action == "order":
             if "as_of" in query:
                 return 200, history.order_as_of(db, resource, query)
-            return 200, order_view(resource)
+            view = order_view(resource)
+            estimates.attach(db, [view])
+            return 200, view
         if action == "summary":
             if "as_of" in query:
                 return 200, history.summary_as_of(db, query)
@@ -652,23 +715,27 @@ def request(db, method, path, query, authorization, key, body):
         return cached["status"], json.loads(cached["payload"])
     at = body["at"]
     meta = db.execute("SELECT * FROM meta").fetchone()
+    latest = decoded_time(meta["at"])
+    effective_at = max(latest, at)
+    traffic = travel.from_json(meta["traffic"])
     try:
-        if at < decoded_time(meta["at"]):
+        if action != "report" and at < latest:
             raise Error(409, "stale_time", "Time precedes the latest accepted request")
         candidate = None
         if action == "orders":
-            candidate = make_candidate(meta, body, restaurant, principal["actor"])
+            candidate = make_candidate(meta, body, restaurant, principal["actor"], traffic)
         elif action == "report":
-            record_report(db, body, resource)
+            record_report(db, body, resource, effective_at)
         reporter = resource["courier_id"] if action == "report" else None
-        issued, routes = dispatch(db, at, candidate, reporter)
+        issued, routes = dispatch(db, effective_at, candidate, reporter, traffic)
+        db.execute("UPDATE meta SET at=?", (encoded_time(effective_at),))
         payload = {"dispatches": issued, "routes": routes}
         if candidate is not None:
             payload["order"] = order_view(order(db, candidate["order_id"]))
+            estimates.attach(db, [payload["order"]])
         if action == "report":
             payload["courier"] = courier_view(courier(db, resource["courier_id"]))
         status = 201 if action == "orders" else 200
-        db.execute("UPDATE meta SET at=?", (encoded_time(at),))
     except Error as error:
         # All business refusals occur before the first domain write.
         status, payload = error.status, error.payload()
