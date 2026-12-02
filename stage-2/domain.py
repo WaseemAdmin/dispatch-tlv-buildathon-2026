@@ -1,9 +1,10 @@
-"""Stage 1 API semantics. The HTTP adapter serializes calls in durable transactions."""
+"""Dispatch API semantics. The HTTP adapter serializes calls in durable transactions."""
 
 import json
 import re
 import sys
 
+import history
 import policy
 
 
@@ -53,7 +54,9 @@ def initialize(db):
         );
         CREATE TABLE IF NOT EXISTS couriers (
             courier_id TEXT PRIMARY KEY, x INTEGER, y INTEGER, status TEXT,
-            order_id TEXT, delivered_count INTEGER
+            order_id TEXT, delivered_count INTEGER, capacity INTEGER NOT NULL DEFAULT 1,
+            order_ids TEXT NOT NULL DEFAULT '[]', route TEXT NOT NULL DEFAULT '[]',
+            departed_at TEXT DEFAULT NULL
         );
         CREATE TABLE IF NOT EXISTS customers (customer_id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS principals (token TEXT PRIMARY KEY, role TEXT, actor TEXT);
@@ -62,10 +65,11 @@ def initialize(db):
             dropoff_x INTEGER, dropoff_y INTEGER, price INTEGER, status TEXT,
             placed_at TEXT, ready_at TEXT, promised_by TEXT, courier_id TEXT,
             dispatched_at TEXT, picked_up_at TEXT, delivered_at TEXT,
-            queue_courier_id TEXT, queue_position INTEGER
+            queue_courier_id TEXT, queue_position INTEGER, pay INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS order_listing ON orders(placed_at, order_id);
         CREATE INDEX IF NOT EXISTS status_listing ON orders(status, placed_at, order_id);
+        CREATE INDEX IF NOT EXISTS onboard ON orders(courier_id) WHERE status='picked_up';
         CREATE INDEX IF NOT EXISTS pending_deadlines ON orders(promised_by)
             WHERE status != 'delivered';
         CREATE TABLE IF NOT EXISTS ledger (
@@ -130,7 +134,8 @@ def reset(db, body):
             invalid("Expected a list for " + collection)
         for item in body[collection]:
             id_field = role + "_id"
-            fields(item, id_field, *extra)
+            optional = ("capacity",) if role == "courier" and isinstance(item, dict) and "capacity" in item else ()
+            fields(item, id_field, *extra, *optional)
             actor = unique(item[id_field], entities)
             if role != "restaurant":
                 principals.append((unique(item["token"], tokens), role, actor))
@@ -138,7 +143,8 @@ def reset(db, body):
                 restaurants.append((actor, *point(item["location"]),
                                     str(integer(item["prep_seconds"], 0))))
             elif role == "courier":
-                couriers.append((actor, *point(item["location"]), "idle", None, 0))
+                capacity = integer(item.get("capacity", 1), 1, 4)
+                couriers.append((actor, *point(item["location"]), "idle", None, 0, capacity))
             else:
                 customers.append((actor,))
 
@@ -146,7 +152,8 @@ def reset(db, body):
         db.execute("DELETE FROM " + table)
     db.execute("INSERT INTO meta VALUES(1, ?, 0)", (encoded_time(0),))
     db.executemany("INSERT INTO restaurants VALUES(?,?,?,?)", restaurants)
-    db.executemany("INSERT INTO couriers VALUES(?,?,?,?,?,?)", couriers)
+    db.executemany("""INSERT INTO couriers(courier_id,x,y,status,order_id,delivered_count,capacity)
+                      VALUES(?,?,?,?,?,?,?)""", couriers)
     db.executemany("INSERT INTO customers VALUES(?)", customers)
     db.executemany("INSERT INTO principals VALUES(?,?,?)", principals)
 
@@ -216,6 +223,8 @@ def _validate_rows(db):
         require(placed <= at and ready == placed + int(site["prep_seconds"])
                 and promise == ready + 20 * blocks + 900)
         level = STATUSES.index(row["status"])
+        pay = integer(row["pay"], 0)
+        require(level >= 2 or pay == 0)
         previous = placed
         for index, key in enumerate(TIMES[3:], start=1):
             if index > level:
@@ -232,12 +241,11 @@ def _validate_rows(db):
         else:
             require(cid in riders and row["queue_courier_id"] is None and row["queue_position"] is None)
         if level in (1, 2):
-            require(cid not in carrying)
-            carrying[cid] = ("to_pickup" if level == 1 else "to_dropoff", oid)
+            carrying.setdefault(cid, {})[oid] = row["status"]
         if level == 3:
             delivered[cid] += 1
             entry = ledgers.pop(oid)
-            amounts = settlement(price, blocks, previous - promise)
+            amounts = settlement(price, pay, previous - promise)
             require((entry["courier_id"], entry["restaurant_id"], entry["price"]) ==
                     (cid, row["restaurant_id"], price))
             require(tuple(entry[k] for k in ("restaurant", "courier", "platform", "value")) == amounts)
@@ -247,7 +255,17 @@ def _validate_rows(db):
     for cid, rider in riders.items():
         integer(rider["x"], 0, 399)
         integer(rider["y"], 0, 399)
-        require((rider["status"], rider["order_id"]) == carrying.get(cid, ("idle", None)))
+        capacity = integer(rider["capacity"], 1, 4)
+        ids, route = json.loads(rider["order_ids"]), json.loads(rider["route"])
+        held = carrying.get(cid, {})
+        require(type(ids) is list and set(ids) == set(held) and len(held) == len(ids) <= capacity)
+        dispatch_times = [orders[oid]["dispatched_at"] for oid in ids]
+        require(dispatch_times == sorted(dispatch_times))
+        require(type(route) is list and valid_stops(route, held))
+        require((rider["status"], rider["order_id"]) == head(route))
+        require((rider["departed_at"] is not None) == bool(route))
+        if route:
+            require(timestamp(rider["departed_at"]) <= at)
         require(rider["delivered_count"] == delivered[cid])
     last_time = 0
     for pos, entry in enumerate(db.execute("SELECT seq, order_id FROM ledger ORDER BY seq"), start=1):
@@ -266,9 +284,32 @@ def _validate_rows(db):
             require(integer(body["at"], 0) <= at and type(payload["dispatches"]) is list)
 
 
+def valid_stops(route, held):
+    actions = {oid: [] for oid in held}
+    for oid, action in route:
+        if oid not in actions:
+            return False
+        actions[oid].append(action)
+    return all(actions[oid] == (["dropoff"] if status == "picked_up" else ["pickup", "dropoff"])
+               for oid, status in held.items())
+
+
+def head(route):
+    if not route:
+        return "idle", None
+    oid, action = route[0]
+    return ("to_pickup" if action == "pickup" else "to_dropoff"), oid
+
+
+def stop_views(route):
+    return [{"order_id": oid, "action": action} for oid, action in route]
+
+
 def courier_view(row):
-    result = {key: row[key] for key in ("courier_id", "status", "order_id", "delivered_count")}
+    result = {key: row[key] for key in ("courier_id", "status", "order_id", "delivered_count", "capacity")}
     result["location"] = {"x": row["x"], "y": row["y"]}
+    result["order_ids"] = json.loads(row["order_ids"])
+    result["route"] = stop_views(json.loads(row["route"]))
     return result
 
 
@@ -303,7 +344,7 @@ def resolve(db, method, path, principal):
     if method == "POST" and path in ("/orders", "/ticks"):
         allow(principal, "customer" if path == "/orders" else "ops")
         return path[1:], None
-    if method == "GET" and path in ("/orders", "/ledger", "/summary"):
+    if method == "GET" and path in ("/orders", "/ledger", "/summary", "/couriers"):
         allow(principal, "ops")
         return path[1:], None
     if method == "GET" and path.startswith("/orders/"):
@@ -432,12 +473,29 @@ def make_candidate(meta, body, restaurant, customer_id):
                 queue_position=None, queue_courier_id=None)
 
 
-def dispatch(db, at, candidate):
-    if candidate is None and db.execute(
-        "SELECT 1 FROM orders WHERE status='placed' LIMIT 1"
-    ).fetchone() is None:
-        return []
-    couriers = [dict(row) for row in db.execute("SELECT * FROM couriers")]
+def save_route(db, cid, ids, stops, departed_at):
+    status, first_id = head(stops)
+    db.execute("""
+        UPDATE couriers SET order_ids=?, route=?, departed_at=?, status=?, order_id=?
+        WHERE courier_id=?
+    """, (json.dumps(ids), json.dumps(stops), encoded_time(departed_at) if stops else None,
+          status, first_id, cid))
+
+
+def planner_courier(row):
+    rider = dict(row)
+    rider["order_ids"] = json.loads(rider["order_ids"])
+    rider["route"] = [tuple(stop) for stop in json.loads(rider["route"])]
+    rider["departed_at"] = decoded_time(rider["departed_at"])
+    return rider
+
+
+def dispatch(db, at, candidate, reporter):
+    if candidate is None and not db.execute(
+            "SELECT 1 FROM orders WHERE status='placed' LIMIT 1").fetchone():
+        if reporter is None or len(json.loads(courier(db, reporter)["order_ids"])) < 2:
+            return [], []
+    couriers = [planner_courier(row) for row in db.execute("SELECT * FROM couriers")]
     active = []
     for row in db.execute("""
         SELECT o.*, r.x restaurant_x, r.y restaurant_y FROM orders o JOIN restaurants r
@@ -447,7 +505,7 @@ def dispatch(db, at, candidate):
         for key in TIMES:
             item[key] = decoded_time(item[key])
         active.append(item)
-    accepted, assignments, positions = policy.plan(at, couriers, active, candidate)
+    accepted, assignments, positions, routes = policy.plan(at, couriers, active, candidate, reporter)
     if candidate is not None:
         if not accepted:
             raise Error(409, "no_capacity", "Cannot deliver this order")
@@ -463,21 +521,43 @@ def dispatch(db, at, candidate):
         db.execute("UPDATE meta SET accepted=accepted+1")
     db.executemany("UPDATE orders SET queue_courier_id=?, queue_position=? WHERE order_id=?",
                    [(actor, pos, oid) for oid, (actor, pos) in positions.items()])
-    issued = []
-    for courier_id, order_id in assignments:
-        db.execute("""
+    issued, replacements = [], []
+    additions = {}
+    for cid, oid in assignments:
+        changed = db.execute("""
             UPDATE orders SET status='dispatched', dispatched_at=?, courier_id=?,
-                              queue_position=NULL, queue_courier_id=NULL WHERE order_id=?
-        """, (encoded_time(at), courier_id, order_id))
-        db.execute("UPDATE couriers SET status='to_pickup', order_id=? WHERE courier_id=?",
-                   (order_id, courier_id))
-        issued.append({"courier_id": courier_id, "order_id": order_id})
-    return issued
+                              queue_position=NULL, queue_courier_id=NULL WHERE order_id=? AND status='placed'
+        """, (encoded_time(at), cid, oid)).rowcount
+        if changed != 1:
+            raise RuntimeError("Planner dispatched an unavailable order")
+        additions.setdefault(cid, []).append(oid)
+        issued.append({"courier_id": cid, "order_id": oid})
+    if routes or additions:
+        riders = {r["courier_id"]: r for r in couriers}
+        statuses = {row["order_id"]: row["status"] for row in active}
+        for cid in dict.fromkeys((*additions, *routes)):
+            rider = riders[cid]
+            old_route = rider["route"]
+            ids = rider["order_ids"] + additions.get(cid, [])
+            if cid in routes:
+                stops = routes[cid]
+                replacements.append({"courier_id": cid, "stops": stop_views(stops)})
+            else:
+                stops = old_route + [(oid, action) for oid in additions[cid]
+                                     for action in ("pickup", "dropoff")]
+            held = {oid: statuses.get(oid, "dispatched") for oid in ids}
+            if len(held) != len(ids) or len(ids) > rider["capacity"] or not valid_stops(stops, held):
+                raise RuntimeError("Planner returned an invalid route")
+            if old_route and cid != reporter and old_route[0] != stops[0]:
+                raise RuntimeError("Planner changed a stop after departure")
+            departure = at if not old_route or cid == reporter else rider["departed_at"]
+            save_route(db, cid, ids, stops, departure)
+    return issued, replacements
 
 
-def settlement(price, blocks, late):
+def settlement(price, pay, late):
     restaurant = price * 70 // 100
-    courier_pay = min(600 + 10 * blocks, price - restaurant)
+    courier_pay = min(600 + pay, price - restaurant)
     if late <= 0:
         value = price
     elif late <= 1800:
@@ -489,44 +569,63 @@ def settlement(price, blocks, late):
 
 def record_report(db, body, rider):
     oid, at, pickup = body["order_id"], body["at"], body["event"] == "picked_up"
-    if oid != rider["order_id"]:
-        raise Error(409, "wrong_order", "Not the courier's current order")
-    if rider["status"] != ("to_pickup" if pickup else "to_dropoff"):
-        raise Error(409, "wrong_state", "Courier cannot report this event now")
+    cid = rider["courier_id"]
+    ids, route = json.loads(rider["order_ids"]), json.loads(rider["route"])
+    if oid not in ids:
+        raise Error(409, "wrong_order", "Order is not held by this courier")
+    if route[0] != [oid, "pickup" if pickup else "dropoff"]:
+        raise Error(409, "wrong_state", "Report does not match the first stop")
     current = order(db, oid)
     restaurant_id = current["restaurant_id"]
     site = db.execute("SELECT * FROM restaurants WHERE restaurant_id=?", (restaurant_id,)).fetchone()
     if pickup:
         if at < decoded_time(current["ready_at"]):
             raise Error(409, "not_ready", "Order is not ready")
+        x, y = site["x"], site["y"]
+    else:
+        x, y = current["dropoff_x"], current["dropoff_y"]
+    # A courier's onboard orders can change only at its own report. Thus
+    # this set is exactly the load at departure, including the arriving dropoff.
+    onboard = db.execute("SELECT count(*) FROM orders WHERE courier_id=? AND status='picked_up'",
+                         (cid,)).fetchone()[0]
+    share = 10 * (abs(x - rider["x"]) + abs(y - rider["y"])) // onboard if onboard else 0
+    if share:
+        db.execute("UPDATE orders SET pay=pay+? WHERE courier_id=? AND status='picked_up'",
+                   (share, cid))
+    if pickup:
         db.execute("UPDATE orders SET status='picked_up', picked_up_at=? WHERE order_id=?",
                    (encoded_time(at), oid))
-        db.execute("UPDATE couriers SET status='to_dropoff', x=?, y=? WHERE courier_id=?",
-                   (site["x"], site["y"], rider["courier_id"]))
-        return
-    x, y, price = current["dropoff_x"], current["dropoff_y"], current["price"]
-    blocks = abs(x - site["x"]) + abs(y - site["y"])
-    amounts = settlement(price, blocks, at - decoded_time(current["promised_by"]))
-    db.execute("""
-        INSERT INTO ledger(order_id,courier_id,restaurant_id,price,restaurant,courier,platform,value)
-        VALUES(?,?,?,?,?,?,?,?)
-    """, (oid, rider["courier_id"], restaurant_id, price, *amounts))
-    db.execute("UPDATE orders SET status='delivered', delivered_at=? WHERE order_id=?",
-               (encoded_time(at), oid))
-    db.execute("""UPDATE couriers SET status='idle', order_id=NULL, x=?, y=?,
-                  delivered_count=delivered_count+1 WHERE courier_id=?""",
-               (x, y, rider["courier_id"]))
+    else:
+        price = current["price"]
+        amounts = settlement(price, current["pay"] + share, at - decoded_time(current["promised_by"]))
+        db.execute("""
+            INSERT INTO ledger(order_id,courier_id,restaurant_id,price,restaurant,courier,platform,value)
+            VALUES(?,?,?,?,?,?,?,?)
+        """, (oid, cid, restaurant_id, price, *amounts))
+        db.execute("UPDATE orders SET status='delivered', delivered_at=? WHERE order_id=?",
+                   (encoded_time(at), oid))
+        ids.remove(oid)
+    db.execute("UPDATE couriers SET x=?, y=?, delivered_count=delivered_count+? WHERE courier_id=?",
+               (x, y, int(not pickup), cid))
+    save_route(db, cid, ids, route[1:], at)
 
 
 def request(db, method, path, query, authorization, key, body):
     principal = auth(db, authorization)
     action, resource = resolve(db, method, path, principal)
     if method == "GET":
+        if action == "couriers":
+            rows = db.execute("SELECT * FROM couriers ORDER BY courier_id")
+            return 200, {"couriers": [courier_view(row) for row in rows]}
         if action == "courier":
             return 200, courier_view(resource)
         if action == "order":
+            if "as_of" in query:
+                return 200, history.order_as_of(db, resource, query)
             return 200, order_view(resource)
         if action == "summary":
+            if "as_of" in query:
+                return 200, history.summary_as_of(db, query)
             return 200, summary(db)
         return 200, page(db, action, query)
 
@@ -548,8 +647,9 @@ def request(db, method, path, query, authorization, key, body):
             candidate = make_candidate(meta, body, restaurant, principal["actor"])
         elif action == "report":
             record_report(db, body, resource)
-        issued = dispatch(db, at, candidate)
-        payload = {"dispatches": issued}
+        reporter = resource["courier_id"] if action == "report" else None
+        issued, routes = dispatch(db, at, candidate, reporter)
+        payload = {"dispatches": issued, "routes": routes}
         if candidate is not None:
             payload["order"] = order_view(order(db, candidate["order_id"]))
         if action == "report":
