@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 
 import policy
 
@@ -40,6 +41,9 @@ def decoded_time(stored):
 
 
 def initialize(db):
+    # JSON timestamps and derived deadlines are arbitrary nonnegative integers.
+    # The Python interpreter's default decimal digit ceiling also affects JSON I/O.
+    sys.set_int_max_str_digits(0)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS meta (
             singleton INTEGER PRIMARY KEY, at TEXT NOT NULL, accepted INTEGER NOT NULL
