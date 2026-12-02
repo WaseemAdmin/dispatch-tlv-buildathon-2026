@@ -83,13 +83,19 @@ class Handler(BaseHTTPRequestHandler):
             return None
 
     def dispatch(self):
+        content_type = "application/json"
         try:
             url = urlsplit(self.path)
             body = self.read_body()
-            status, result = self.server.app.handle(
-                self.command, unquote(url.path), parse_qs(url.query, keep_blank_values=True),
-                self.headers.get("Authorization"), self.headers.get("Idempotency-Key"), body,
-            )
+            is_console = self.command == "GET" and url.path == "/console"
+            if is_console:
+                status, result = 200, self.server.console_page
+                content_type = "text/html"
+            else:
+                status, result = self.server.app.handle(
+                    self.command, unquote(url.path), parse_qs(url.query, keep_blank_values=True),
+                    self.headers.get("Authorization"), self.headers.get("Idempotency-Key"), body,
+                )
         except domain.Error as exc:
             status, result = exc.status, error(exc.code, exc.message)
         except storage.InvalidSnapshot:
@@ -106,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(status)
             if payload:
-                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             if payload:
@@ -132,4 +138,5 @@ if __name__ == "__main__":
     app = Dispatch(Path(os.environ.get("DATA_DIR", "/data")))
     with Server(("0.0.0.0", int(os.environ.get("PORT", "8000"))), Handler) as server:
         server.app = app
+        server.console_page = Path(__file__).with_name("console.html").read_bytes()
         server.serve_forever()
