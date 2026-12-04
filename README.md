@@ -1,5 +1,7 @@
 # Dispatch
 
+Waseem Abu Esaid entered this service in the Dispatch track of the TLV Dark Factory Buildathon.
+
 Dispatch is a local food-delivery service built by four Band Desktop seats. Customers place orders, couriers report deliveries, and operations staff inspect the resulting dispatches and accounts. Each stage directory contains its own source, Dockerfile and run instructions.
 
 | Seat | Responsibility |
