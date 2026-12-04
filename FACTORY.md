@@ -1,30 +1,62 @@
 # Running the factory
 
-Create one Band Desktop room and four local coding seats. The files under `mandates/` give each seat's runtime, model, effort and standing instructions. Start each with empty memory. Give the seats the same fresh Git checkout and access to a container builder. Put requirements in a separate read-only checkout and test output in a sibling directory. Give each seat a distinct Git author and require path-limited commits so that one seat cannot accidentally commit another's unfinished work.
+## Why I chose four seats
 
-The human supplies the ordered requirement paths, normal test tools and workspace locations in one room message. The coordinator releases a stage by sending the full current requirements, inherited contract, file ownership, interfaces and acceptance criteria to each seat. The backend engineer owns service behavior. The frontend engineer owns the user interface and packaging, or a separable implementation component when a stage has no interface. Engineers settle interface details directly in the room. The coordinator owns integration and records the exact Git revision under review.
+I chose four seats so each agent could focus on its own specialty. The backend engineer and frontend engineer cover two different kinds of development, so I gave each a seat. I gave QA its own seat to focus on testing the integrated service and to look for edge cases independently of the engineers who built it. I added a coordinator to divide responsibilities, organize the handoffs and keep the three specialists working together when their work intersects. Clear ownership reduces confusion and conflicting changes.
 
-The reviewer works from a clean checkout of the integrated revision and exercises the same built image and public entrypoint a user would run. Keep one owner of resource-intensive checks to make timings interpretable. Collect request outcomes and latencies alongside the resulting state. For persistent services, check the state after process loss and after transfer to another instance. Preserve failed runs, assign each concrete finding to its owner, and name the repaired revision when requesting independent recheck.
+## Set up the factory
 
-Once a stage meets its review criteria, record both the commit and the Git tree for its folder. Copy that tree into the next folder before implementation starts there. A tree ID identifies the exact packaged source even if later commits change documentation or add another folder. The final verification uses a clean checkout and the organizer's isolated build. Store commands, outputs and review findings outside the service's build context.
+1. Create a fresh Band Desktop room and four Codex seats. Apply the matching mandate and model settings below. Start with empty saved and shared memory.
+2. Give the seats access to the same fresh Git checkout and the tools they need to build and test. This run used Git and Docker. Keep requirements in a separate read-only checkout and test output in a sibling directory.
+3. Give each seat the distinct Git author listed in its mandate. Limit each agent's commits to its assigned files.
 
-## Decisions from this run
+| Seat | Owns | Codex model and effort | Mandate |
+| --- | --- | --- | --- |
+| Factory Coordinator Graded | Intake, file ownership, integration, and stage freezes | `gpt-6.2-astra`, high | [Coordinator](mandates/factory-coordinator-graded.md) |
+| Backend Engineer Graded | Service behavior, data, and backend implementation tests | `gpt-6.2-astra`, high | [Backend](mandates/backend-engineer-graded.md) |
+| Frontend Engineer Graded | Interface and startup, or a separate component when there is no interface | `gpt-6.2-sol`, medium | [Frontend](mandates/frontend-engineer-graded.md) |
+| QA Reviewer Graded | Independent verification, findings, and rechecks | `gpt-6.2-sol`, high | [QA](mandates/qa-reviewer-graded.md) |
 
-The service uses a single serialized SQLite transaction per API operation with WAL and full synchronous commits. This simplifies the relationship between a response, a route change and its accounting entry. It also makes time spent planning inside a transaction visible to all callers. The first-stage planner limits the waiting queue to eight orders per courier and 400 across the fleet. An engineer measured 50 near-full admissions in 443 ms in the scheduling component. The independent packaged run separately exercised 50 simultaneous operations.
+## Run a stage
 
-The first integrated build answered its health check with HTTP 200 and the wrong JSON document for the organizer's runner. The reviewer preserved that failed run, and the coordinator changed the readiness document. The same review also exposed an argument-order mistake in the reviewer's replay driver. The corrected driver successfully reconciled the accepted responses after abrupt restart and transfer to a second instance. On the reviewed first-stage build, a 5,000-offer day scored 37,578,513 agorot and the independent reference policy scored 37,264,200 on the same day. A separate workload delivered all 5,000 orders and reconciled every ledger entry.
+At the start of the run, the participant sends one kickoff message with the ordered requirement paths, test tools, and workspace locations. The four seats handle the stage decisions and handoffs in the room.
 
-In Stage 2, the backend engineer and planner owner reduced database row conversion and repeated route calculations after a 50-client burst exceeded its deadline. The reviewer rebuilt the revised folder and measured a maximum of 803 ms with 800 orders already in couriers' hands. The coordinator kept the failed run alongside the repaired result. The Stage 3 reviewer also found a defect in its own recovery driver. Correcting that driver and rerunning against the same Git tree kept a test failure from being confused with a product failure.
+1. **Release the stage.** The coordinator gives the seats only the current stage's requirements, with direct `@handle` handoffs covering inherited behavior, file ownership, interfaces, and acceptance criteria.
+2. **Build and hand off.** The engineers agree on their interface in the room and commit changes in their assigned files. The coordinator integrates the changes and sends QA the exact commit, build instructions, and review criteria.
+3. **Review independently.** QA builds that commit from a clean checkout. It derives its own expected results and tests through the service's normal entrypoint, including error cases and recovery where applicable. One seat at a time runs heavy checks so other workloads do not distort latency measurements.
+4. **Repair and recheck.** If QA finds a blocking defect, it posts how to reproduce it and preserves the failed run. The coordinator assigns the repair and sends QA the replacement commit. QA reruns the failing scenario and the relevant release checks before reporting its result.
+5. **Freeze and carry forward.** The coordinator records the review result, any remaining limit, the reviewed commit, and the Git tree for the stage folder. After freezing it, the coordinator copies the frozen sources into the next folder before opening the next stage's requirements. Run the organizer's isolated checks from a clean checkout at the end.
 
-In Stage 4, all shipped examples passed while a generated day exposed a disagreement between a courier's route and the service's delivery estimate. The reviewer located the first disagreement at offer 906. A mistaken pickup had reordered two later deliveries. Undoing the pickup silently restored their old order. The coordinator changed undo to restore the first stop while keeping the remaining route the courier had received. The planner owner separately reused equivalent forecasts for co-located pickups.
+## What this design costs
 
-The freeze rule had a real cost. Earlier stages overwrote a courier's original location at its first pickup. After the Stage 4 requirements arrived, the team proved that two different seed locations could give the same frozen export. Stage 4 reconstructs undo information from retained predecessor receipts when possible and captures the complete origin for new reports. Exact restoration of an unrecorded predecessor origin remains a contract gap. Future teams can preserve original seed data as part of their ordinary persistence design.
+Separate development and QA add handoffs and clean builds. The coordinator has to track which revision is ready and send each repair back for review. QA gets time to test cases beyond the engineers' implementation checks. In Stage 3, QA found an import-path error in its own recovery test driver. It fixed the driver and reran the checks against the same application tree, which kept the cause of the failure traceable.
+
+Freezing each stage gives the reviewer an exact version to rebuild and an authentic older export to test against. It also preserves earlier data choices. The legacy location gap below is a consequence of data that the earlier versions discarded. The four frozen folders passed their cumulative shipped checks at 5/5, 11/11, 17/17, and 23/23. The [release record](VERIFICATION.md) has the per-stage results and performance measurements.
+
+## What independent QA caught
+
+The first integrated Stage 4 candidate passed all 23 shipped checks. On a separate generated day, QA traced a mismatch at offer 906 between the courier's route and the service's delivery estimate. Undo restored the mistaken pickup to the route but could also put the remaining stops back in an older order. The coordinator repaired Undo to restore the pickup at the front and preserve the remaining stop order the courier had already received.
+
+Both QA messages are searchable by ID in the [original room export](room.json).
+
+| QA result | Commit | Room message ID |
+| --- | --- | --- |
+| Reported the route-order defect as a release blocker | `932e7f2` | `a7d870ea-3cf0-474d-a187-a4b9e7cc5ec7` |
+| Confirmed the repair on the same scenario through 1,300 offers | `ddd364c` | `293e7be2-a907-4528-8f03-16e1e81f0b4d` |
+
+The [Stage 4 release record](VERIFICATION.md#stage-4) identifies the candidate, fix, and independent checks.
+
+## Remaining limits
+
+A separate Undo limit applies when Stage 4 imports a courier whose only recorded stop is a first pickup from Stage 1, 2, or 3. Those stages overwrote the courier's starting location at that pickup. QA showed that different starting locations produced byte-identical old exports. Stage 4 restores the previous location when the record contains it and stores the complete origin for new reports. When the older export lacks the location, Undo restores the order, route, and financial effects and uses the retained pickup location.
+
+The release record includes a full-volume individual import at 908 ms. Throughput and latency for 50 distinct full-volume imports at once remain unmeasured on this release.
 
 ## Measured time and model usage
 
-The first coordinator clock reading was 13:16:37 on 2 December 2026, UTC+02:00. The four Git freeze tags were created at 13:55:08, 14:53:54, 15:15:30 and 15:48:20 on that clock. Requirements, implementation, independent reviews, repairs and freezes took 2 hours, 31 minutes and 43 seconds. Final clean-checkout verification followed.
+On 2 December 2026 it took **2 hours, 31 minutes and 43 seconds** from the coordinator's first clock reading to the Stage 4 freeze tag, including implementation, review and repair. The clean-checkout verification followed. The interval from the first to the last written seat message in the [room export](room.json) was **2 hours, 52 minutes and 59 seconds**, rounded to the nearest second.
 
-The coordinator and backend seats used GPT-6.2 Astra. The frontend and QA seats used GPT-6.2 Sol. Each seat supplied a provider-session usage snapshot. The repository's `usage.json` combines the counts by model and records the first and last included provider timestamps. A snapshot taken while a seat is active excludes later work by that seat. The organizer's price table has no rate for either model, so the measured cost is reported in tokens.
+[The usage snapshot](usage.json) combines four provider sessions and records the time range for each model. Its totals cover the work recorded at collection time. The organizer's price table leaves both models unpriced, so the table reports measured token usage.
 
 | Model | Sessions | Uncached input | Cache reads | Cache writes | Output |
 | --- | ---: | ---: | ---: | ---: | ---: |
