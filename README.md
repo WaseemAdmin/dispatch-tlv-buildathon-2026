@@ -6,6 +6,11 @@ Dispatch keeps the current day's order history and records courier pay, restaura
 
 Waseem Abu Esaid's entry for the Dispatch track of the TLV Dark Factory Buildathon was built by four Band Desktop seats.
 
+## Demo and presentation
+
+- [Download the final demo video (MP4, 1:48)](https://github.com/WaseemAdmin/dispatch-tlv-buildathon-2026/releases/download/submission-presentation/Dispatch-BAND-Submission-Film.mp4)
+- [Download the judging presentation (PowerPoint)](https://github.com/WaseemAdmin/dispatch-tlv-buildathon-2026/releases/download/submission-presentation/Dispatch-BAND-Submission-Deck.pptx)
+
 ## How Dispatch handles changes
 
 - **Planning a route.** Dispatch considers the stops already on a courier's route, how many orders they can carry, and when their shift ends. It uses restaurant readiness and traffic to estimate arrival times and looks for ways to fit new orders into existing routes.
