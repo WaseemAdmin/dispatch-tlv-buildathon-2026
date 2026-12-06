@@ -9,6 +9,7 @@ Waseem Abu Esaid's entry for the Dispatch track of the TLV Dark Factory Buildath
 ## Demo and presentation
 
 - [Download the final demo video (MP4, 1:48)](https://github.com/WaseemAdmin/dispatch-tlv-buildathon-2026/releases/download/submission-presentation/Dispatch-BAND-Submission-Film.mp4)
+- [Download the HackerSquad submission video (MP4, 2:25)](https://github.com/WaseemAdmin/dispatch-tlv-buildathon-2026/releases/download/submission-presentation/TLV-Hackathon-Dispatch-HackerSquad-Final-Chapters.mp4)
 - [Download the judging presentation (PowerPoint)](https://github.com/WaseemAdmin/dispatch-tlv-buildathon-2026/releases/download/submission-presentation/Dispatch-BAND-Submission-Deck.pptx)
 
 ## How Dispatch handles changes
